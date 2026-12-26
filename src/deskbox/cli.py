@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+"""Private Linux desktops for testing GUI apps. Each one is a Docker container with its own screen,
+mouse, keyboard, clipboard and files. Nothing appears on the host.
+
+  id=$(deskbox up --mount ~/app/dist)       start a desktop; --mount makes a host path visible inside
+  deskbox launch $id ~/app/dist/My.AppImage start an app and wait for its window
+  deskbox see $id --save shot.png           windows, controls with their x,y, and a screenshot
+  deskbox click $id 640 400                 then: type, key, scroll, drag, move, focus
+  deskbox down $id                          remove the desktop and everything in it
+
+`up` desktops remove themselves after 30 minutes without a deskbox command. `deskbox mcp` serves the
+same commands as MCP tools over stdio; its desktops end the moment the client goes away.
+Actions report that input was sent, not that the app reacted: check with `see`.
+"""
+
+import argparse
+import asyncio
+import base64
+import inspect
+import json
+import os
+import pwd
+import re
+import secrets
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from collections.abc import Callable
+from typing import IO, Annotated, Any, Literal, cast, get_args, get_origin
+
+VERSION = "0.2.0"
+IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
+WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
+# An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
+# thinking. An idle desktop costs little, a desktop lost in the middle of a task costs the task.
+LEASE_SECONDS = 30 * 60
+MEMORY = "4g"  # two to three times what Obsidian or Blender used in our tests
+READ_MS = 10_000  # the driver's own limit of 1 s cuts large apps short on a busy host; only a hung app gets here
+HOLD_MS = 10_000  # longer than any press-and-hold gesture, short enough that the next command is not left waiting
+LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
+VIEWER_LOST_SECONDS = 120  # how long the machine of a viewer may be silent, e.g. while it changes networks
+CPUS = "4"  # software rendering would otherwise take every core of a shared host
+
+
+class Problem(Exception):
+    """An error the caller can act on. Its text says what to do next."""
+
+    def __init__(self, text: str, png: bytes | None = None) -> None:
+        super().__init__(text)
+        self.png = png
+
+
+# ------------------------------------------------------------------ containers
+
+mcp_owned: dict[str, subprocess.Popen[bytes]] = {}  # desktops held by this MCP connection
+
+
+def docker(*args: str, stdin: bytes = b"") -> bytes:
+    try:  # always give it a stdin of its own: ours carries the MCP client's next requests
+        done = subprocess.run(["docker", *args], input=stdin, capture_output=True)
+    except FileNotFoundError:
+        raise Problem("docker is not installed or not on PATH. deskbox runs each desktop as a container.") from None
+    if done.returncode:
+        raise Problem((done.stderr + done.stdout).decode(errors="replace").strip() or f"docker {args[0]} failed")
+    return done.stdout
+
+
+def running() -> list[str]:
+    names = docker("ps", "--filter", "label=deskbox", "--format", "{{.Names}}").decode().split()
+    return [name.removeprefix("deskbox-") for name in names]
+
+
+def gone(desktop: str) -> Problem:
+    return Problem(f"No desktop {desktop!r}. It may have ended. Start one with: deskbox up")
+
+
+def inside(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
+    """Runs a command in the desktop and renews its lease."""
+    try:
+        return docker("exec", "-i", f"deskbox-{desktop}", "sh", "-c", 'touch /tmp/lease; exec "$@"', "sh", *command,
+                      stdin=stdin)
+    except Problem:
+        if desktop not in running():
+            raise gone(desktop) from None
+        raise
+
+
+def cua(desktop: str, tool: str, **args: Any) -> dict[str, Any]:
+    """Calls one Cua Driver tool in the desktop."""
+    try:
+        out = inside(desktop, "cua-driver", "call", tool, stdin=json.dumps(args).encode())
+    except Problem as problem:
+        try:
+            raise Problem(json.loads(str(problem))["refusal"]["message"]) from None
+        except (ValueError, KeyError):
+            raise problem from None
+    result: dict[str, Any] = json.loads(out)
+    if result.get("effect") == "refused":
+        raise Problem(result.get("summary") or json.dumps(result))
+    return result
+
+
+def send(desktop: str, tool: str, **args: Any) -> None:
+    """Sends real pointer or keyboard input to the screen, as a person at the desktop would."""
+    cua(desktop, tool, target={"kind": "desktop", "display_id": "primary"}, **args)
+
+
+def on_screen(*points: tuple[int, int]) -> None:
+    for x, y in points:
+        if not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+            raise Problem(f"{x},{y} is outside the {WIDTH}x{HEIGHT} screen. Nothing was sent.")
+
+
+def windows_of(desktop: str) -> list[dict[str, Any]]:
+    """Open windows, front first."""
+    return sorted(cua(desktop, "list_windows")["windows"], key=lambda w: -w["z_index"])
+
+
+def describe(window: dict[str, Any]) -> str:
+    text = "{window_id} {title!r} {width}x{height} at {x},{y}".format(**window)
+    return text if window["is_on_screen"] else text + " (minimised)"
+
+
+def output_file(save: str) -> Path:
+    """Checks a destination on the host before any work is done for it."""
+    path = Path(save).expanduser()
+    if path.is_dir() or not path.parent.is_dir() or not os.access(path.parent, os.W_OK):
+        raise Problem(f"Cannot write {save}: name a file in an existing folder that you can write to.")
+    return path
+
+
+def mount_option(item: str) -> str:
+    path, access = (item[:-3], "") if item.endswith(":rw") else (item, ",readonly")
+    try:
+        shown = Path("/" + os.path.abspath(Path(path).expanduser()).lstrip("/"))  # abspath keeps a leading //
+        real = shown.resolve()
+    except (RuntimeError, ValueError):  # an unknown ~user, or a character no path can have
+        raise Problem(f"--mount {path!r}: no such file or directory") from None
+    if not path or not real.exists():  # an empty path would be the current folder
+        raise Problem(f"--mount {path!r}: no such file or directory")
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()  # not $HOME, which the caller can change
+    # /proc exposes the files and secrets of host processes, /run and /tmp the sockets of its services.
+    system = any(real.is_relative_to(top) for top in ("/proc", "/sys", "/dev", "/run"))
+    if system or real == Path("/tmp") or home.is_relative_to(real) or real.is_socket():
+        raise Problem(f"--mount {path}: refused. It would expose the host itself: a home directory, a system "
+                      "folder or a socket. Name the folder the app needs.")
+    if str(shown) in ("/bin", "/etc", "/lib", "/lib64", "/opt", "/sbin", "/usr"):
+        raise Problem(f"--mount {path}: refused. It would hide the desktop's own {shown}, which it needs to run. "
+                      "Name the folder in it that the app needs.")
+    # Docker reads this as one line of CSV.
+    fields = ["type=bind", f"source={real}", f"target={shown}"]
+    return ",".join('"' + field.replace('"', '""') + '"' for field in fields) + access
+
+
+def default_image() -> str:
+    """The image of this version: the one built on this host if there is one, otherwise the published one."""
+    built, published = IMAGES
+    for image in IMAGES:
+        if docker("images", "-q", "--", image).strip():
+            return image
+    print(f"Downloading {published} (about 330 MB, once) ...", file=sys.stderr, flush=True)
+    try:
+        docker("pull", "--quiet", published)
+    except Problem as problem:
+        build = shlex.join(["docker", "build", "-t", built, str(Path(__file__).resolve().parent / "image")])
+        raise Problem(f"Could not download {published}: {problem}\nBuild it on this host instead, which takes a few "
+                      f"minutes: {build}") from None
+    return published
+
+
+# ------------------------------------------------------------------ commands
+# Each function is one CLI command and one MCP tool. Its signature is the interface of both.
+
+
+def up(
+    mount: Annotated[list[str], "Host path to show inside at the same path, read-only. PATH:rw to allow writes"] = [],
+    network: Annotated[bool, "Give the desktop internet access. Off by default"] = False,
+    image: Annotated[str, "Local image built FROM the deskbox image, for apps that need extra packages"] = "",
+) -> str:
+    """Start a private desktop and print its id."""
+    volumes = [option for item in mount for option in ("--mount", mount_option(item))]
+    if not image:
+        image = default_image()
+    elif not docker("images", "-q", "--", image).strip():
+        raise Problem(f"Image {image} is not on this host. Build or pull it first.")
+    desktop = secrets.token_hex(3)
+    held = server_mode
+    command = [
+        "docker", "run", "--rm", "--init", "--name", f"deskbox-{desktop}", "--label", "deskbox",
+        "--network", "bridge" if network else "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        # Shared memory counts towards --memory, so it needs no smaller limit of its own.
+        "--memory", MEMORY, "--memory-swap", MEMORY, "--shm-size", MEMORY, "--cpus", CPUS,
+        "--user", f"{os.getuid()}:{os.getgid()}", *volumes,
+        *(["-i", image, "held"] if held else ["-d", image, "lease", str(LEASE_SECONDS)]),
+    ]
+    if held:
+        # The container ends when its stdin closes. The kernel closes it when this process dies, however it dies.
+        mcp_owned[desktop] = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.PIPE)
+    else:
+        docker(*command[1:])
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            docker("exec", f"deskbox-{desktop}", "test", "-f", "/tmp/ready")
+            return desktop
+        except Problem:
+            if held and mcp_owned[desktop].poll() is not None:
+                raise Problem(cast(IO[bytes], mcp_owned.pop(desktop).stderr).read().decode().strip()) from None
+            if not held and desktop not in running():
+                raise Problem(f"The desktop ended while starting. Was {image} built from this version of deskbox? "
+                              "Does a --mount hide a folder it needs, such as /usr/bin?") from None
+            if time.monotonic() > deadline:
+                down(desktop)
+                raise Problem("The desktop did not start within 30 seconds. Is the host overloaded?") from None
+            time.sleep(0.05)
+
+
+def launch(
+    desktop: Annotated[str, "Desktop id from up"],
+    command: Annotated[list[str], "Program and arguments, e.g. an AppImage in a mounted folder"],
+) -> str:
+    """Start an app and wait until it opens a window. The app keeps running afterwards. Close it and launch it
+    again to restart it; its settings stay until the desktop ends."""
+    before = {w["window_id"] for w in windows_of(desktop)}
+    base = f"/tmp/app-{secrets.token_hex(3)}"
+    inside(desktop, "sh", "-c",
+           f'(setsid sh -c \'echo $$ >{base}.sid; "$@"; echo $? >{base}.exit\' sh "$@" >{base}.log 2>&1 </dev/null &)',
+           "sh", *command)
+    output = f"App output: {base}.log (read it with exec)"
+
+    def elsewhere(state: str, hint: str, kind: str, windows: list[dict[str, Any]]) -> str:
+        listed = "\n".join(map(describe, windows)) or "(none)"
+        return f"The command {state} and opened no window of its own. {hint} {kind}:\n{listed}\n{output}"
+
+    ended = 0.0
+    new: list[dict[str, Any]] = []
+    deadline = time.monotonic() + LAUNCH_SECONDS
+    while time.monotonic() < deadline:
+        new = [w for w in windows_of(desktop) if w["window_id"] not in before]
+        # Windows of the processes this command started have its session id: field 6 of /proc/PID/stat.
+        report = inside(desktop, "sh", "-c", f'''cat {base}.sid; echo "$(cat {base}.exit 2>/dev/null)"
+            for pid in "$@"; do sed 's/.*) //' /proc/$pid/stat | cut -d ' ' -f 4; done 2>/dev/null; true''', "sh",
+                        *(str(w["pid"]) for w in new)).decode().split("\n")
+        session, code, owners = report[0], report[1], report[2:]
+        if own := [w for w, owner in zip(new, owners) if owner == session]:
+            return "\n".join([*(f"Opened {describe(w)}" for w in own), output])
+        if code not in ("", "0"):
+            tail = inside(desktop, "tail", "-n", "20", f"{base}.log").decode(errors="replace")
+            raise Problem(f"{shlex.join(command)} exited with code {code} before opening a window:\n{tail}")
+        if code == "0":  # handed over to another process, often the app that is already running
+            ended = ended or time.monotonic()
+            if new or time.monotonic() - ended > 5:
+                return elsewhere("ended with code 0", "If the app was already open, it probably used that window.",
+                                 *(("New windows", new) if new else ("Windows now", windows_of(desktop))))
+        time.sleep(0.2)
+    if new:  # a wrapper that started the app in a session of its own, or another app
+        return elsewhere("is still running", "It may have started these through another process.", "New windows", new)
+    tail = inside(desktop, "tail", "-n", "20", f"{base}.log").decode(errors="replace")
+    raise Problem(f"The command is running but opened no window in {LAUNCH_SECONDS} seconds. "
+                  f"Output so far ({base}.log):\n{tail}")
+
+
+def exec_(
+    desktop: Annotated[str, "Desktop id from up"],
+    command: Annotated[list[str], "Command to run inside, e.g. cat FILE, or xclip -o -selection clipboard"],
+) -> str:
+    """Run a command inside the desktop to completion and return its output. Use launch for apps."""
+    pid_file = f"/tmp/exec-{secrets.token_hex(3)}"
+    child = subprocess.Popen(["docker", "exec", f"deskbox-{desktop}", "sh", "-c", 'echo $$ >"$0"; exec "$@"', pid_file,
+                              *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    stop = f"until [ -s {pid_file} ]; do sleep 0.05; done; kill -KILL -$(cat {pid_file})"
+    cancellation.on_cancel(lambda: inside(desktop, "sh", "-c", stop))
+    while True:
+        inside(desktop, "true")  # a long command keeps the lease alive for as long as we are here to see it
+        try:
+            out = child.communicate(timeout=LEASE_SECONDS / 4)[0].decode(errors="replace").rstrip("\n")
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    if child.returncode:
+        raise Problem(f"{out}\n(exit code {child.returncode})".lstrip("\n"))
+    return out
+
+
+def rows(state: dict[str, Any], above: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """The window's accessibility tree as (text, place). The place is the point to click, or empty when the
+    control is not in view. above are the windows in front of this one."""
+
+    def within(box: dict[str, Any], x: int, y: int) -> bool:
+        return bool(box["x"] <= x < box["x"] + box["width"] and box["y"] <= y < box["y"] + box["height"])
+
+    bounds, title = state["window_bounds"], state.get("window_title")
+    frames = {str(e["element_index"]): e.get("frame") for e in state["elements"]}
+    others = (e.get("frame") for e in state.get("observations", []))  # frames of the rows without index, in order
+    parsed: list[tuple[int, str, str, dict[str, Any] | None]] = []  # indent, element index or "", text, frame
+    for line in re.sub("[\ufffc\u200b]", "", state.get("tree_markdown", "")).splitlines():
+        if row := re.fullmatch(r"(\s*)- (?:\[(\d+)\] )?(.*)", line):
+            frame = frames.get(row[2]) if row[2] else next(others, None)
+            parsed.append((len(row[1]), row[2] or "", row[3], frame))
+        elif parsed:  # a label with a line break in it
+            parsed[-1] = (*parsed[-1][:2], parsed[-1][2] + " " + line, parsed[-1][3])
+
+    # The driver may answer with other windows of the same app: all of them, or only another one when this window
+    # has no tree (Electron's native file dialogs). Their controls are behind this window, so keep only its own.
+    def fits(frame: dict[str, Any] | None) -> bool:
+        if not frame:
+            return False
+        return bool(abs(frame["w"] - bounds["width"]) < 64 and abs(frame["h"] - bounds["height"]) < 64)
+
+    starts = [i for i, row in enumerate(parsed) if row[0] == 0]
+    blocks = [parsed[a:b] for a, b in zip(starts, [*starts[1:], None])]
+    own = [b for b in blocks if title and f'"{title}"' in b[0][2]] or [b for b in blocks if fits(b[0][3])]
+
+    out: list[tuple[str, str]] = []
+    for indent, index, text, frame in (row for block in own for row in block):
+        text = re.sub(r" \[actions=\[[^]]*\]\]| actions=\[[^]]*\]", "", text)
+        label = found[1] if (found := re.search(r'"\s*([^"].*?)\s*"', text)) else ""
+        if not label and re.match(r"(section|panel|filler|frame|unknown|group|static)\b", text):
+            continue  # a layout box without a name
+        if not index and label and out and f'"{label}' in out[-1][0]:
+            continue  # the text of the control just printed
+        if re.match(r"(entry|text|combo box)\b", text) and "value=" not in text:
+            text += " (no value reported)"  # empty, or a Chromium app: the driver has no values for those
+        place = ""
+        if frame:
+            x, y = int(frame["x"] + frame["w"] / 2), int(frame["y"] + frame["h"] / 2)
+            if within(bounds, x, y) and 0 <= x < WIDTH and 0 <= y < HEIGHT:
+                place = "(covered by another window)" if any(within(w, x, y) for w in above) else f"@ {x} {y}"
+        out.append((" " * (indent // 2) + text, place))
+    return out
+
+
+def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[tuple[str, str]], str]:
+    """Reads the windows, the chosen one (the front one for 0), its rows, and what the reader must know about them."""
+    while True:
+        windows = windows_of(desktop)
+        chosen = next((w for w in windows if window in (0, w["window_id"])), None)
+        if window and not chosen:
+            raise Problem(f"No window {window}. Open: {'; '.join(map(describe, windows)) or 'none'}")
+        if not chosen:
+            return windows, None, [], ""
+        try:
+            state = cua(desktop, "get_window_state", pid=chosen["pid"], window_id=chosen["window_id"],
+                        full_output=True, include_screenshot=False, timeout_ms=READ_MS)
+        except Problem as problem:
+            return windows, chosen, [], f"Reading the controls failed, use the screenshot or try again: {problem}"
+        if "window_bounds" not in state:
+            continue  # it closed while the driver was reading it
+        above = [w for w in windows[:windows.index(chosen)] if w["is_on_screen"]]
+        found = rows(state, above) if chosen["is_on_screen"] else [(text, "") for text, _ in rows(state, [])]
+        note = ""
+        if state.get("truncation_reason") in ("node_budget", "huge_container"):
+            note = "INCOMPLETE: part of this window has thousands of controls, which are left out. Work there by pixel."
+        elif state.get("truncated") or state.get("web_content_pending") or not state.get("bounds_complete", True):
+            note = "INCOMPLETE: the app did not answer in time, so controls or their positions are missing. Try again."
+        elif not any(place for _, place in found) and not state["elements"]:
+            note = "This app exposes no controls. Work from the screenshot."
+        elif not found:
+            note = "This window exposes no controls. Work from the screenshot."
+        if not chosen["is_on_screen"] or any(place.startswith("(") for _, place in found):
+            state_word = "partly or fully covered" if chosen["is_on_screen"] else "minimised"
+            note += f" This window is {state_word}. Before you click in it, run focus with {chosen['window_id']}."
+        return windows, chosen, found, note.strip()
+
+
+def see(
+    desktop: Annotated[str, "Desktop id from up"],
+    find: Annotated[str, "Only show controls that contain this text (any case), including hidden ones"] = "",
+    wait: Annotated[str, "First wait until this text is in a window title or in view in the window"] = "",
+    wait_seconds: Annotated[int, "How long to wait at most"] = 30,
+    window: Annotated[int, "Read this window id instead of the front one"] = 0,
+    all: Annotated[bool, "Also list controls that are not in view: closed menus, other tabs, scrolled away"] = False,
+    save: Annotated[str, "Write the screenshot to this PNG file on the host"] = "",
+) -> tuple[str, bytes]:
+    """Read the screen: windows, the front window's controls with the x y to click, and a screenshot.
+    Canvas and game surfaces have no controls; work from the screenshot, whose pixels are the x y you click.
+    The screenshot is taken just after the controls are read, so on a moving screen the two can differ.
+    Confirm whether a switch or box is on in the screenshot: some apps report it wrongly or not at all.
+    wait reads the screen again and again, about once a second in a large app, so it can miss a message that
+    shows only briefly. Check what the message announces instead, such as the saved file."""
+    path = output_file(save) if save else None
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        windows, chosen, found, note = look(desktop, window)
+        visible = [describe(w) for w in windows] + [text for text, place in found if place]
+        met = not wait or any(wait.lower() in text.lower() for text in visible)
+        if met or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    png = base64.b64decode(cua(desktop, "get_desktop_state")["screenshot_png_b64"])
+    if path:
+        path.write_bytes(png)
+
+    lines = ["Windows, front first:", *(map(describe, windows) if windows else ["(none)"])]
+    if chosen:
+        lines += [f"Controls of {chosen['title']!r}:", *([note] if note else [])]
+        shown = [r for r in found if find.lower() in r[0].lower()] if find else [r for r in found if all or r[1]]
+        lines += [f"{text}  {place or '(not in view)'}" for text, place in shown]
+        if find and found and not shown:
+            lines.append(f"(none of its {len(found)} controls contains {find!r})")
+        elif len(shown) < len(found) and not find:
+            lines.append(f"({len(found) - len(shown)} more not in view, such as closed menus: see all, or find)")
+    if not met:
+        lines.insert(0, f"{wait!r} did not appear within {wait_seconds} seconds. The screen now:")
+        raise Problem("\n".join(lines), png)
+    return "\n".join(lines), png
+
+
+def click(
+    desktop: Annotated[str, "Desktop id from up"], x: int, y: int,
+    button: Literal["left", "right", "middle"] = "left",
+    count: Annotated[int, "2 for a double click"] = 1,
+    hold: Annotated[list[str], "Modifier key held during the click: ctrl, shift or alt"] = [],
+) -> str:
+    """Click a point on the screen."""
+    on_screen((x, y))
+    send(desktop, "click", x=x, y=y, button=button, count=count, modifier=hold)
+    return f"Sent {button} click x{count} at {x},{y}"
+
+
+def move(desktop: Annotated[str, "Desktop id from up"], x: int, y: int) -> str:
+    """Move the pointer without clicking, for hover menus and tooltips."""
+    on_screen((x, y))
+    send(desktop, "click", x=x, y=y, button="none")
+    return f"Moved the pointer to {x},{y}"
+
+
+def drag(
+    desktop: Annotated[str, "Desktop id from up"], from_x: int, from_y: int, to_x: int, to_y: int,
+) -> str:
+    """Drag with the left button from one point to another."""
+    on_screen((from_x, from_y), (to_x, to_y))
+    send(desktop, "drag", from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
+    return f"Sent drag from {from_x},{from_y} to {to_x},{to_y}"
+
+
+def scroll(
+    desktop: Annotated[str, "Desktop id from up"], x: int, y: int,
+    direction: Literal["up", "down", "left", "right"] = "down",
+    amount: Annotated[int, "Wheel steps"] = 3,
+) -> str:
+    """Turn the mouse wheel at a point."""
+    on_screen((x, y))
+    send(desktop, "scroll", x=x, y=y, direction=direction, amount=amount)
+    return f"Sent {amount} wheel steps {direction} at {x},{y}"
+
+
+def type_(desktop: Annotated[str, "Desktop id from up"], text: str) -> str:
+    """Type text into whatever has keyboard focus."""
+    # Without a delay the driver sends keys in batches, and Blender then takes "oo" for one held key.
+    send(desktop, "type_text", text=text, literal=True, delay_ms=10)
+    return f"Typed {len(text)} characters"
+
+
+def key(
+    desktop: Annotated[str, "Desktop id from up"],
+    keys: Annotated[list[str], "Keys or combinations, pressed in order, e.g. ctrl+a Delete Return"],
+    hold_ms: Annotated[int, f"Keep each one down this long, for games and press-and-hold. At most {HOLD_MS}"] = 0,
+) -> str:
+    """Press keys or hotkeys."""
+    if not 0 <= hold_ms <= HOLD_MS:
+        raise Problem(f"hold_ms must be between 0 and {HOLD_MS}. Nothing was sent.")
+    inside(desktop, "presskey", str(hold_ms), *keys)
+    return f"Held {' '.join(keys)} for {hold_ms} ms" if hold_ms else f"Pressed {' '.join(keys)}"
+
+
+def focus(desktop: Annotated[str, "Desktop id from up"], window: Annotated[int, "Window id from see"]) -> str:
+    """Bring a window to the front and give it the keyboard."""
+    for candidate in windows_of(desktop):
+        if candidate["window_id"] == window:
+            try:
+                cua(desktop, "bring_to_front", pid=candidate["pid"], window_id=window)
+            except Problem:  # also raised when an app (Qt) is slow to answer a ping, so ask the window manager
+                if f"{window:#x}\n" not in inside(desktop, "xprop", "-root", "_NET_ACTIVE_WINDOW").decode():
+                    raise
+            return f"Front window: {describe(candidate)}"
+    raise Problem(f"No window {window}. Run see for the current ids.")
+
+
+def record(
+    desktop: Annotated[str, "Desktop id from up"],
+    save: Annotated[str, "Stop the recording and write it to this MP4 file on the host. Without it, start one"] = "",
+) -> str:
+    """Record the screen. Call once to start, then again with save to stop and get the MP4. A recording does not
+    keep an unused desktop from ending."""
+    alive = "kill -0 $(cat /tmp/record.pid) 2>/dev/null"
+    if not save:
+        inside(desktop, "sh", "-c", f"""
+            if {alive}; then echo 'Already recording. Stop it with save first.' >&2; exit 1; fi
+            ffmpeg -y -v error -f x11grab -framerate 15 -video_size {WIDTH}x{HEIGHT} -i $DISPLAY -c:v libx264 \
+              -preset veryfast -pix_fmt yuv420p -movflags +faststart /tmp/record.mp4 >/tmp/record.log 2>&1 </dev/null &
+            echo $! >/tmp/record.pid""")
+        return "Recording"
+    path = output_file(save)
+    video = inside(desktop, "sh", "-c", f"""
+        if ! [ -f /tmp/record.pid ]; then echo 'Not recording.' >&2; exit 1; fi
+        if {alive}; then kill -INT $(cat /tmp/record.pid); while {alive}; do sleep 0.05; done; fi
+        if ! [ -s /tmp/record.mp4 ]; then cat /tmp/record.log >&2; exit 1; fi; cat /tmp/record.mp4""")
+    path.write_bytes(video)
+    inside(desktop, "sh", "-c", "rm /tmp/record.*")  # only now, so that a failed write can be repeated
+    return f"Saved {save} ({len(video)} bytes)"
+
+
+def view(
+    desktop: Annotated[str, "Desktop id from up"],
+    control: Annotated[bool, "Let the viewer use the mouse and keyboard. Otherwise they can only watch"] = False,
+) -> str:
+    """Get a link for a person to watch the desktop live in a browser. It opens on this host only, unless
+    DESKBOX_VIEW_ADDRESS names an address of this host that other devices reach. It works until the desktop ends,
+    which it does not while somebody watches."""
+    vnc, web = (5901, 6081) if control else (5900, 6080)
+    # The password goes in through stdin, because every user of the host can read process arguments.
+    password, port = inside(desktop, "sh", "-c", f"""p=/tmp/viewer-{vnc}
+        if ! [ -f $p.password ]; then
+          cat >$p.password
+          x11vnc -display $DISPLAY -localhost -rfbport {vnc} -forever -shared {'' if control else '-viewonly'} \\
+            -passwdfile $p.password -quiet >$p.log 2>&1 </dev/null &
+          cd /opt/websockify && python3 -m websockify --web /opt/novnc 127.0.0.1:{web} 127.0.0.1:{vnc} \\
+            >$p.web.log 2>&1 </dev/null &
+          until grep -q ':{web:04X} ' /proc/net/tcp && grep -q ':{vnc:04X} ' /proc/net/tcp; do sleep 0.05; done
+        fi; cat $p.password; echo; cat $p.port 2>/dev/null || echo 0""", stdin=secrets.token_hex(4).encode()
+                            ).decode().split()
+    host = os.environ.get("DESKBOX_VIEW_ADDRESS") or "127.0.0.1"  # empty would listen on every address
+    try:  # use the bridge of an earlier call
+        socket.create_connection((host, int(port)), timeout=2).close()
+    except OSError:
+        started = subprocess.Popen([sys.executable, os.path.abspath(__file__), "bridge", desktop, host, str(web)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)
+        port = cast(IO[bytes], started.stdout).readline().decode().strip()
+        if not port:
+            raise Problem(f"The viewer could not listen on {host}. Is DESKBOX_VIEW_ADDRESS an address of this host?"
+                          ) from None
+        inside(desktop, "sh", "-c", f"echo {port} >/tmp/viewer-{vnc}.port")
+    # After the #, so the password reaches no log.
+    options = f"autoconnect=1&resize=scale&password={password}" + ("" if control else "&view_only=1")
+    return f"http://{f'[{host}]' if ':' in host else host}:{port}/vnc.html#{options}"
+
+
+async def bridge(desktop: str, host: str, web: int) -> None:
+    """Forwards a port on this host to the viewer inside the desktop, which has no network of its own, until
+    the desktop ends."""
+
+    async def connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # Without this, a viewer whose machine vanished would count as watching for ever.
+        connection = writer.get_extra_info("socket")
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, VIEWER_LOST_SECONDS // 2)
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, max(1, VIEWER_LOST_SECONDS // 12))
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, VIEWER_LOST_SECONDS * 1000)
+        child = await asyncio.create_subprocess_exec(
+            "docker", "exec", "-i", f"deskbox-{desktop}", "socat", "-", f"TCP:127.0.0.1:{web}",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+        async def copy(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+            try:
+                while data := await source.read(65536):
+                    sink.write(data)
+                    await sink.drain()
+            except OSError:  # reset, or timed out
+                pass
+            finally:
+                sink.close()
+
+        await asyncio.gather(copy(reader, cast(asyncio.StreamWriter, child.stdin)),
+                             copy(cast(asyncio.StreamReader, child.stdout), writer))
+        await child.wait()
+
+    server = await asyncio.start_server(connect, host, 0)
+    print(server.sockets[0].getsockname()[1], flush=True)
+    await (await asyncio.create_subprocess_exec("docker", "wait", f"deskbox-{desktop}",
+                                                stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.DEVNULL)).wait()
+
+
+def list_() -> str:
+    """List the running desktops on this host. They may belong to other agents: only use ids that you started."""
+    return "\n".join(running()) or "(none)"
+
+
+def down(desktop: Annotated[str, "Desktop id from up"]) -> str:
+    """Remove a desktop of yours and everything in it. Works at any time and ends calls that are still running."""
+    if desktop not in running():
+        raise gone(desktop)
+    docker("rm", "--force", f"deskbox-{desktop}")
+    if child := mcp_owned.pop(desktop, None):
+        child.wait()
+    return f"Removed {desktop}"
+
+
+COMMANDS: dict[str, Callable[..., Any]] = {
+    f.__name__.rstrip("_"): f
+    for f in (up, launch, see, click, type_, key, scroll, drag, move, focus, exec_, record, view, list_, down)}
+
+
+def parameters(function: Callable[..., Any]) -> list[tuple[str, Any, str, Any]]:
+    """(name, type, description, default) for each parameter of a command."""
+    out = []
+    for p in inspect.signature(function).parameters.values():
+        kind, about = get_args(p.annotation)[:2] if get_origin(p.annotation) is Annotated else (p.annotation, "")
+        out.append((p.name, kind, about, p.default))
+    return out
+
+
+# ------------------------------------------------------------------ MCP over stdio
+
+server_mode = False
+
+
+def schema(function: Callable[..., Any]) -> dict[str, Any]:
+    properties: dict[str, Any] = {}
+    required = []
+    for name, kind, about, default in parameters(function):
+        if get_origin(kind) is Literal:
+            entry: dict[str, Any] = {"type": "string", "enum": list(get_args(kind))}
+        elif get_origin(kind) is list:
+            entry = {"type": "array", "items": {"type": "string"}}
+        else:
+            entry = {"type": {str: "string", int: "integer", bool: "boolean"}[kind]}
+        if about:
+            entry["description"] = about
+        properties[name] = entry
+        if default is inspect.Parameter.empty:
+            required.append(name)
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+def check(name: str, arguments: Any) -> None:
+    """Refuses arguments that do not match the schema, before anything is sent to a desktop."""
+    if name not in COMMANDS:
+        raise Problem(f"Unknown tool {name!r}")
+    spec = schema(COMMANDS[name])
+    if not isinstance(arguments, dict):
+        raise Problem("The arguments must be an object")
+    if wrong := set(arguments) - set(spec["properties"]):
+        raise Problem(f"Unknown argument {', '.join(sorted(wrong))}. {name} takes: {', '.join(spec['properties'])}")
+    if missing := set(spec["required"]) - set(arguments):
+        raise Problem(f"Missing argument {', '.join(sorted(missing))}")
+    for argument, value in arguments.items():
+        kind = spec["properties"][argument]
+        fits = {"string": isinstance(value, str), "boolean": isinstance(value, bool),
+                "integer": isinstance(value, int) and not isinstance(value, bool),
+                "array": isinstance(value, list) and all(isinstance(item, str) for item in value)}[kind["type"]]
+        if not fits or value not in kind.get("enum", [value]):
+            wanted = {"array": "a list of strings"}.get(kind["type"], f"of type {kind['type']}")
+            raise Problem(f"{argument} must be {' or '.join(kind['enum']) if 'enum' in kind else wanted}, "
+                          f"not {json.dumps(value)}. Nothing was sent.")
+
+
+def call(name: str, arguments: Any) -> dict[str, Any]:
+    png = None
+    try:
+        check(name, arguments)
+        result = COMMANDS[name](**arguments)
+        text, png = result if isinstance(result, tuple) else (result, None)
+        failed = False
+    except Problem as problem:
+        text, png, failed = str(problem), problem.png, True
+    except Exception as error:  # a bug in one call must not end the desktops of the others
+        text, failed = f"{type(error).__name__}: {error}", True
+    content = [{"type": "text", "text": text}]
+    if png:
+        content.append({"type": "image", "data": base64.b64encode(png).decode(), "mimeType": "image/png"})
+    return {"content": content, **({"isError": True} if failed else {})}
+
+
+class Cancellation:
+    """Lets the client end a running call. Only exec needs it: every other call ends by itself."""
+
+    def __init__(self) -> None:
+        self.thread = threading.local()
+        self.asked: set[Any] = set()
+        self.stops: dict[Any, Callable[[], Any]] = {}
+
+    def on_cancel(self, stop: Callable[[], Any]) -> None:
+        if (request := getattr(self.thread, "request", None)) is not None:
+            self.stops[request] = stop
+            if request in self.asked:
+                stop()
+
+    def cancel(self, request: Any) -> None:
+        self.asked.add(request)
+        if stop := self.stops.get(request):
+            threading.Thread(target=stop, daemon=True).start()
+
+
+cancellation = Cancellation()
+
+
+def mcp() -> None:
+    """Serves the commands as MCP tools over stdio. up holds each desktop by a pipe that ends with this process."""
+    global server_mode
+    server_mode = True
+    tools = [{"name": name, "description": inspect.cleandoc(f.__doc__ or ""), "inputSchema": schema(f),
+              "annotations": {"readOnlyHint": name == "list", "destructiveHint": name == "down",
+                              "openWorldHint": False}}
+             for name, f in COMMANDS.items()]
+    writing = threading.Lock()
+    latest: dict[str, threading.Thread] = {}  # the last call for each desktop
+
+    def answer(request: Any, **reply: Any) -> None:
+        with writing:
+            print(json.dumps({"jsonrpc": "2.0", "id": request, **reply}), flush=True)
+
+    def work(request: Any, name: str, arguments: Any, previous: threading.Thread | None) -> None:
+        if previous:
+            previous.join()
+        cancellation.thread.request = request
+        result = None if request in cancellation.asked else call(name, arguments)
+        if request not in cancellation.asked:
+            answer(request, result=result)
+
+    def handle(message: dict[str, Any]) -> None:
+        method, params, request = message.get("method"), message.get("params") or {}, message.get("id")
+        if method == "notifications/cancelled":
+            cancellation.cancel(params["requestId"])
+        elif request is None or not method:
+            pass  # another notification, or a reply to a request we never send
+        elif method == "initialize":
+            answer(request, result={
+                "protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+                "serverInfo": {"name": "deskbox", "version": VERSION},
+                "instructions": "Private Linux desktops for testing GUI apps. Call up (mount the folder your app "
+                                "is in), launch the app, then loop: see, act, see. Actions report only that input "
+                                "was sent. Desktops end when this connection does. For web pages use a browser tool."})
+        elif method == "tools/list":
+            answer(request, result={"tools": tools})
+        elif method == "tools/call":
+            # Calls run side by side, but those for one desktop in the order they came. Only down does not wait: it
+            # ends the desktop, and with it a call that is stuck.
+            name, arguments = str(params.get("name")), params.get("arguments") or {}
+            desktop = str(arguments.get("desktop", "")) if isinstance(arguments, dict) and name != "down" else ""
+            thread = threading.Thread(target=work, args=(request, name, arguments, latest.get(desktop)), daemon=True)
+            if desktop:
+                latest[desktop] = thread
+            thread.start()
+        elif method == "ping":
+            answer(request, result={})
+        else:
+            answer(request, error={"code": -32601, "message": f"No method {method}"})
+
+    for line in sys.stdin.buffer:
+        if line.strip():
+            try:
+                handle(json.loads(line))
+            except Exception as error:  # not JSON, or not a request: only this line is lost
+                answer(None, error={"code": -32600, "message": f"Not a valid request: {type(error).__name__}: {error}"})
+
+
+# ------------------------------------------------------------------ command line
+
+
+def run() -> None:
+    parser = argparse.ArgumentParser(prog="deskbox", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=VERSION)
+    commands = parser.add_subparsers(dest="name", required=True, metavar="COMMAND")
+    for name, function in COMMANDS.items():
+        doc = inspect.cleandoc(function.__doc__ or "")
+        sub = commands.add_parser(name, help=doc.splitlines()[0], description=doc)
+        for param, kind, about, default in parameters(function):
+            if default is inspect.Parameter.empty:
+                nargs = {"command": argparse.REMAINDER, "keys": "+"}.get(param)
+                sub.add_argument(param, type=int if kind is int else str, help=about, nargs=nargs)
+            elif kind is bool:
+                sub.add_argument(f"--{param.replace('_', '-')}", action="store_true", help=about)
+            elif get_origin(kind) is list:
+                sub.add_argument(f"--{param.replace('_', '-')}", action="append", default=[], help=about,
+                                 metavar=param.upper())
+            else:
+                sub.add_argument(f"--{param.replace('_', '-')}", type=int if kind is int else str, default=default,
+                                 help=about, choices=get_args(kind) or None)
+    about_mcp = "Serve the commands as MCP tools over stdio. Desktops end when the client disconnects or dies."
+    commands.add_parser("mcp", help=about_mcp, description=about_mcp)
+    if sys.argv[1:2] == ["bridge"]:  # started by view
+        return asyncio.run(bridge(sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    args = vars(parser.parse_args())
+    name = args.pop("name")
+    if name == "mcp":
+        return mcp()
+    if args.get("command", [])[:1] == ["--"]:
+        del args["command"][0]
+    result = COMMANDS[name](**args)
+    print(result[0] if isinstance(result, tuple) else result)
+
+
+def main() -> None:
+    try:
+        run()
+    except Problem as problem:
+        sys.exit(f"deskbox: {problem}")
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

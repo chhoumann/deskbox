@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Prints the license notices of the Rust crates in the Cua Driver binary, for the image.
+
+    git clone --depth 1 --branch cua-driver-rs-vX.Y.Z https://github.com/trycua/cua
+    scripts/cua-notices cua/libs/cua-driver/rust/Cargo.toml >src/deskbox/image/cua-driver-crates.txt
+
+Needs cargo. The features are those of Cua's release workflow. It builds cua-driver, cursor-theme-cli and
+cua-driver-sdk together, which adds to the features of the crates they share. ROOTS leaves out the SDK, because
+cua-driver depends on it.
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOTS = {"cua-driver", "cursor-theme-cli"}
+metadata = json.loads(subprocess.check_output(
+    ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform=x86_64-unknown-linux-gnu",
+     "--features=cua-driver/portal-input", f"--manifest-path={sys.argv[1]}"]))
+packages = {package["id"]: package for package in metadata["packages"]}
+needs = {node["id"]: [dep["pkg"] for dep in node["deps"] if any(kind["kind"] is None for kind in dep["dep_kinds"])]
+         for node in metadata["resolve"]["nodes"]}
+used: set[str] = set()
+waiting = [id for id, package in packages.items() if package["name"] in ROOTS]
+while waiting:
+    if (id := waiting.pop()) not in used:
+        used.add(id)
+        waiting += needs[id]
+
+print("""License notices of the Rust crates that Cua Driver's Linux x86_64 build uses, with the texts that each one
+ships. Of crates under MIT or another license, only the MIT text is here if it is a file of its own. Cua's own crates
+are under the MIT License in LICENSE.md. The Rust standard library is also in the binary: Copyright (c) The Rust
+Project Contributors, under the MIT License or Apache-2.0. A crate that ships no license text is under the MIT License,
+with the same text as in LICENSE.md, or MPL-2.0, in /usr/share/common-licenses.""")
+texts: dict[str, list[str]] = {}
+for package in sorted((packages[id] for id in used if packages[id]["source"]), key=lambda p: (p["name"], p["version"])):
+    folder = Path(package["manifest_path"]).parent
+    name = f"{package['name']}-{package['version']}"
+    print(f"\n{name}: {package['license']}, {package['repository']}", end="")
+    files = sorted(path for path in folder.rglob("*") if path.is_file() and path.suffix not in (".rs", ".html")
+                   and re.match(r"(licen[sc]e|copying|copyright|notice|unlicense)", path.name, re.IGNORECASE))
+    if re.search(r" OR |/", package["license"]) and " AND " not in package["license"]:
+        if mit := [path for path in files if re.fullmatch(r"LICEN[SC]E-MIT(\.\w+)?", path.name, re.IGNORECASE)]:
+            files = [path for path in files if path in mit or path.parent != folder]  # code of others is in subfolders
+    for path in files:
+        text = "\n".join(line.rstrip() for line in path.read_text(errors="replace").strip().splitlines())
+        texts.setdefault(text, []).append(f"{name}/{path.relative_to(folder)}")
+    if not files:
+        print(f"\n  ships no license text. Authors: {', '.join(package['authors']) or 'not named'}", end="")
+print()
+for text, sources in texts.items():
+    print("\n" + "-" * 80, *sources, "", text, sep="\n")

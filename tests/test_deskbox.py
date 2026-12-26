@@ -1,0 +1,528 @@
+"""Runs against real desktops, and removes only those it started. Needs Docker and the image.
+
+    python3 -m unittest -v tests/test_deskbox.py          one class after the other, about two minutes
+    python3 -m unittest -v tests.test_deskbox.Screen       one class; they can run side by side
+"""
+
+import base64
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import queue
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CLI = Path(__file__).resolve().parent.parent / "deskbox"
+loader = importlib.machinery.SourceFileLoader("deskbox", str(CLI))
+deskbox = importlib.util.module_from_spec(importlib.util.spec_from_loader("deskbox", loader))
+sys.dont_write_bytecode = True
+loader.exec_module(deskbox)
+
+
+FIXTURES = Path(__file__).resolve().parent
+os.environ.pop("DESKBOX_VIEW_ADDRESS", None)  # one test sets it
+
+
+def run(*args: str, ok: bool = True) -> str:
+    done = subprocess.run([str(CLI), *args], capture_output=True, text=True)
+    assert (done.returncode == 0) == ok, f"deskbox {args}: {done.stdout}{done.stderr}"
+    return (done.stdout + done.stderr).strip()
+
+
+def exists(desktop: str) -> bool:
+    return bool(deskbox.docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
+
+
+def gone_within(desktop: str, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while exists(desktop):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+class Client:
+    """A minimal MCP client."""
+
+    def __init__(self):
+        self.process = subprocess.Popen([str(CLI), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.id = 0
+        self.lines: queue.Queue[bytes] = queue.Queue()
+        self.reader = threading.Thread(target=self.read)
+        self.reader.start()
+
+    def read(self) -> None:
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(b"")
+
+    def line(self, data: bytes) -> None:
+        self.process.stdin.write(data + b"\n")
+        self.process.stdin.flush()
+
+    def send(self, method: str, **params) -> int:
+        self.id += 1
+        self.line(json.dumps({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params}).encode())
+        return self.id
+
+    def reply(self) -> dict:
+        try:
+            line = self.lines.get(timeout=20)
+        except queue.Empty:
+            raise AssertionError("no reply within 20 seconds: another call blocks the server") from None
+        assert line, "the MCP server ended"
+        return json.loads(line)
+
+    def start(self, tool: str, **arguments) -> int:
+        return self.send("tools/call", name=tool, arguments=arguments)
+
+    def call(self, tool: str, **arguments) -> dict:
+        self.start(tool, **arguments)
+        return self.reply()["result"]
+
+    def text(self, tool: str, **arguments) -> str:
+        result = self.call(tool, **arguments)
+        assert not result.get("isError"), result
+        return result["content"][0]["text"]
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.reader.join()
+        self.process.stdout.close()
+
+
+class Pure(unittest.TestCase):
+    """No desktop needed. The trees are ones that Cua Driver really returned, shortened."""
+
+    def state(self, title, bounds, tree, *frames):
+        return {"window_title": title, "window_bounds": dict(zip(("x", "y", "width", "height"), bounds)),
+                "tree_markdown": tree,
+                "elements": [{"element_index": i, "frame": dict(zip("xywh", f))} for i, f in enumerate(frames)]}
+
+    def test_native_dialog_does_not_show_the_window_behind_it(self):
+        tree = '- [0] frame "Obsidian" [actions=[doDefault]]\n  - [1] push button "Open" [actions=[press]]'
+        state = self.state("Open folder as vault", (78, 20, 1124, 775), tree, (240, 75, 800, 650), (755, 469, 98, 28))
+        self.assertEqual(deskbox.rows(state, []), [])
+
+    def test_only_the_chosen_window_of_an_app_is_shown(self):
+        tree = '- [0] frame "Main"\n  - [1] push button "Behind"\n- [2] frame "Pop-out"\n  - [3] push button "Front"'
+        state = self.state("Pop-out", (0, 0, 1000, 700), tree, (0, 0, 1000, 700), (10, 10, 20, 20),
+                           (0, 0, 1000, 700), (100, 50, 20, 20))
+        self.assertEqual(deskbox.rows(state, []),
+                         [('frame "Pop-out"', "@ 500 350"), (' push button "Front"', "@ 110 60")])
+
+    def test_labels_with_line_breaks_and_controls_out_of_view(self):
+        tree = '- [0] frame "App"\n  - [1] push button "two\nlines" [actions=[press]]\n  - [2] link "far below"'
+        state = self.state("App", (0, 0, 800, 600), tree, (0, 0, 800, 600), (10, 10, 20, 20), (10, 900, 20, 20))
+        self.assertEqual(deskbox.rows(state, [])[1:],
+                         [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
+
+    def test_mounts_that_would_expose_the_host_are_refused(self):
+        real_home = Path.home()
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "link").symlink_to("/proc")
+            os.environ["HOME"], before = folder, os.environ["HOME"]
+            self.addCleanup(os.environ.__setitem__, "HOME", before)
+            for path in ("", ":rw", "//proc", "/proc", "/proc/1", "/sys", "/dev/shm", "/run", "/var/run/docker.sock",
+                         "/tmp", "/", "/home", str(real_home), f"{folder}/link", f"{folder}/link/self",
+                         f"{real_home}/../{real_home.name}"):
+                with self.subTest(path), self.assertRaisesRegex(deskbox.Problem, "refused|no such file"):
+                    deskbox.mount_option(path)
+            for path in ("/etc", "//etc"):
+                with self.subTest(path), self.assertRaisesRegex(deskbox.Problem, "would hide the desktop's own /etc"):
+                    deskbox.mount_option(path)
+            with self.assertRaisesRegex(deskbox.Problem, "no such file"):
+                deskbox.mount_option("~nosuchuser/x")
+            self.assertIn(folder, deskbox.mount_option(folder))
+
+    def test_the_readme_names_this_version(self):
+        readme = (FIXTURES.parent / "README.md").read_text()
+        named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
+        self.assertEqual(set(named), {deskbox.VERSION})
+
+    def resolve_image(self, *present: str, online: bool = False) -> tuple[str, list[str]]:
+        """The image that up uses when Docker has these, and what it pulled."""
+        pulled = []
+
+        def docker(command, *args):
+            if command == "images":
+                return b"id" if args[-1] in present else b""
+            pulled.append(args[-1])
+            if not online:
+                raise deskbox.Problem("denied")
+            return b""
+
+        with mock.patch.object(deskbox, "docker", docker), contextlib.redirect_stderr(io.StringIO()):
+            return deskbox.default_image(), pulled
+
+    def test_a_locally_built_image_is_used_before_the_published_one(self):
+        built, published = deskbox.IMAGES
+        self.assertEqual(self.resolve_image(built, published), (built, []))
+        self.assertEqual(self.resolve_image(published), (published, []))
+        self.assertEqual(self.resolve_image(online=True), (published, [published]))
+        with self.assertRaisesRegex(deskbox.Problem, "denied\nBuild it on this host") as failed:
+            self.resolve_image()
+        folder = shlex.split(str(failed.exception))[-1]
+        self.assertTrue(Path(folder, "Dockerfile").is_file(), "the error must name a folder that can be built")
+
+
+class Input(unittest.TestCase):
+    def setUp(self):
+        self.desktop = run("up")
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{self.desktop}"], capture_output=True)
+
+    def events(self, log: str, kind: str) -> list[str]:
+        return [e for e in run("exec", self.desktop, "cat", log).split("\n\n") if e.startswith(kind)]
+
+    def test_input_reaches_the_app_and_nothing_is_dropped(self):
+        opened = run("launch", self.desktop, "xev")
+        log = opened.split("App output: ")[1].split()[0]
+        run("type", self.desktop, "proof")  # plain ASCII, which the driver would send as one batch
+        run("type", self.desktop, " ✓")
+        run("key", self.desktop, "ctrl+Home")
+        x, y = (int(n) + 60 for n in opened.splitlines()[0].rsplit(" at ", 1)[1].split(","))
+        run("click", self.desktop, str(x), str(y), "--button", "right")
+        run("scroll", self.desktop, str(x), str(y), "--amount", "2")
+        time.sleep(0.5)
+        presses = self.events(log, "KeyPress")
+        typed = [e.split("keysym ")[1].split(", ")[1].split(")")[0] for e in presses]
+        self.assertEqual([k for k in typed if not k.startswith(("Shift", "Control"))],
+                         ["p", "r", "o", "o", "f", "space", "U2713", "Home"])
+        times = [int(e.split("time ")[1].split(",")[0]) for e in presses]
+        self.assertLess(times[2], times[3], "a doubled letter with one timestamp reads as a single held key")
+        buttons = [e.split("button ")[1].split(",")[0] for e in self.events(log, "ButtonPress")]
+        self.assertEqual(buttons, ["3", "5", "5"])
+        # A wheel turn beside the window must not take the window away.
+        run("scroll", self.desktop, "5", "5")
+        self.assertIn("IsViewable", run("exec", self.desktop, "xwininfo", "-name", "Event Tester"))
+
+    def test_a_held_key_is_pressed_and_released_that_far_apart(self):
+        log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
+        run("key", self.desktop, "w", "--hold-ms", "1000")
+        self.assertIn("Nothing was sent", run("key", self.desktop, "w", "--hold-ms", "10001", ok=False))
+        self.assertIn("Unknown key", run("key", self.desktop, "nosuchkey", "--hold-ms", "10", ok=False))
+        time.sleep(0.3)
+        pressed = int(self.events(log, "KeyPress")[0].split("time ")[1].split(",")[0])
+        released = [int(e.split("time ")[1].split(",")[0]) for e in self.events(log, "KeyRelease")][-1]
+        self.assertTrue(1000 <= released - pressed < 1300, f"held for {released - pressed} ms")
+
+    def test_plain_and_held_keys_share_their_names_and_send_what_they_say(self):
+        log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
+        for hold in ([], ["--hold-ms", "20"]):
+            before = len(self.events(log, "KeyPress"))
+            run("key", self.desktop, "question", "?", "A", "ctrl+A", "enter", "esc", "PageDown", "cmd", "+", *hold)
+            time.sleep(0.3)
+            sent = [e.split("keysym ")[1].split(", ")[1].split(")")[0] for e in self.events(log, "KeyPress")[before:]]
+            self.assertEqual(sent, ["Shift_L", "question", "Shift_L", "question", "Shift_L", "A", "Control_L", "a",
+                                    "Return", "Escape", "Next", "Super_L", "Shift_L", "plus"], hold)
+            before = len(self.events(log, "KeyPress"))
+            self.assertIn("Nothing was sent", run("key", self.desktop, "a", "eacute", *hold, ok=False))
+            self.assertEqual(len(self.events(log, "KeyPress")), before, "one bad name must stop them all")
+
+    def test_errors_say_what_to_do(self):
+        self.assertIn("Nothing was sent", run("click", self.desktop, "1280", "5", ok=False))
+        self.assertIn("Unknown key", run("key", self.desktop, "nosuchkey", ok=False))
+        self.assertIn("exited with code 127", run("launch", self.desktop, "nosuchprogram", ok=False))
+        self.assertNotIn(self.desktop, run("see", "nosuchdesktop", ok=False), "an error must not offer foreign ids")
+
+    def test_launch_reports_a_command_that_opened_no_window_of_its_own(self):
+        run("launch", self.desktop, "xev")
+        started = time.monotonic()
+        text = run("launch", self.desktop, "true")
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertIn("no window of its own", text)
+        self.assertNotIn("Opened", text)
+
+
+    def test_launch_returns_windows_of_another_session_when_it_gives_up(self):
+        self.addCleanup(setattr, deskbox, "LAUNCH_SECONDS", 60)
+        deskbox.LAUNCH_SECONDS = 4
+        text = deskbox.launch(self.desktop, ["setsid", "-w", "xev"])
+        self.assertRegex(text, r"still running and opened no window of its own[^\0]*New windows:\n\d+ 'Event Tester'")
+
+
+class Screen(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up", "--mount", str(FIXTURES))
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def app(self, *args: str) -> str:
+        """Opens a window of the fixture app for one test and returns its id."""
+        opened = run("launch", self.desktop, "python3", f"{FIXTURES}/gtk_app.py", *args)
+        self.addCleanup(run, "exec", self.desktop, "sh", "-c", "pkill python3; pkill xmessage; sleep 0.3")
+        return opened.split()[1]
+
+    def test_a_large_app_is_read_completely(self):
+        self.app("many", "4000")  # takes the driver over a second, where it stops by default from the second read on
+        for _ in range(2):
+            self.assertIn('"button 3999"', run("see", self.desktop, "--find", "button 3999"))
+
+    def test_a_window_that_cannot_be_read_completely_says_so(self):
+        self.app("many", "6000")
+        self.assertIn("INCOMPLETE: part of this window has thousands", run("see", self.desktop))
+
+    def test_an_app_that_does_not_answer_is_not_called_empty(self):
+        self.app("fields")
+        run("exec", self.desktop, "pkill", "-STOP", "python3")
+        self.addCleanup(run, "exec", self.desktop, "pkill", "-CONT", "python3")
+        self.assertIn("INCOMPLETE: the app did not answer in time", run("see", self.desktop))
+
+    def test_controls_that_are_not_in_view_are_counted_and_can_be_listed(self):
+        self.app("many", "50")
+        text = run("see", self.desktop)
+        self.assertRegex(text, r'"button 0"  @ \d+ \d+')
+        self.assertNotIn('"button 49"', text)
+        self.assertRegex(text, r"\(\d\d more not in view")
+        self.assertIn('"button 49"  (not in view)', run("see", self.desktop, "--all"))
+
+    def test_untitled_dialog_shows_its_buttons(self):
+        self.app("dialog")
+        text = run("see", self.desktop)
+        self.assertRegex(text, r'push button "Yes"  @ \d+ \d+')
+
+    def test_values_of_fields(self):
+        self.app("fields")
+        text = run("see", self.desktop)
+        self.assertIn('value="current text"', text)
+        self.assertIn('value="blue"', text)
+
+    def test_a_covered_or_minimised_window_offers_no_points_to_click(self):
+        window = self.app("fields")
+        x, y = run("see", self.desktop).splitlines()[1].rsplit(" at ", 1)[1].split(",")
+        run("launch", self.desktop, "xmessage", "-geometry", f"400x300+{int(x) - 40}+{int(y) - 60}", "on top")
+        text = run("see", self.desktop, "--window", window)
+        self.assertIn('value="current text"  (covered by another window)', text)
+        self.assertIn(f"run focus with {window}", text)
+        run("focus", self.desktop, window)
+        self.assertRegex(run("see", self.desktop), r'value="current text"  @ \d+ \d+')
+        run("exec", self.desktop, "python3", "-c", "import ctypes; x = ctypes.CDLL('libX11.so.6'); "
+            "x.XOpenDisplay.restype = ctypes.c_void_p; d = ctypes.c_void_p(x.XOpenDisplay(None)); "
+            f"x.XIconifyWindow(d, ctypes.c_ulong({window}), 0); x.XFlush(d)")
+        time.sleep(0.5)
+        text = run("see", self.desktop, "--window", window)
+        self.assertIn(f"minimised. Before you click in it, run focus with {window}", text)
+        self.assertNotRegex(text, r"@ \d+ \d+")
+
+    def test_a_wait_that_times_out_still_shows_the_screen(self):
+        self.app("fields")
+        with tempfile.TemporaryDirectory() as folder:
+            text = run("see", self.desktop, "--wait", "nosuchtext", "--wait-seconds", "1", "--save", f"{folder}/s.png",
+                       ok=False)
+            self.assertIn("did not appear within 1 seconds", text)
+            self.assertIn('value="current text"', text)
+            self.assertEqual(Path(folder, "s.png").read_bytes()[16:24], b"\0\0\x05\0\0\0\x03\x20")  # 1280 x 800
+
+    def test_an_empty_answer_says_why(self):
+        self.app("fields")
+        self.assertRegex(run("see", self.desktop, "--find", "nosuchtext"), r"none of its \d+ controls contains")
+        opened = run("launch", self.desktop, "xmessage", "hello")
+        self.assertIn("exposes no controls", run("see", self.desktop, "--window", opened.split()[1]))
+
+    def test_a_recording_survives_a_bad_destination(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run("record", self.desktop)
+            time.sleep(1)
+            self.assertIn("existing folder", run("record", self.desktop, "--save", f"{folder}/no/v.mp4", ok=False))
+            run("record", self.desktop, "--save", f"{folder}/v.mp4")
+            self.assertIn(b"ftyp", Path(folder, "v.mp4").read_bytes()[:12])
+
+
+class Isolation(unittest.TestCase):
+    def test_container_settings_and_mounts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            odd = Path(folder, 'a,readonly=false "b"')
+            shared = Path(folder, "shared")
+            odd.mkdir()
+            shared.mkdir()
+            desktop = run("up", "--mount", str(odd), "--mount", f"{shared}:rw")
+            self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+            subprocess.run([str(CLI), "exec", desktop, "touch", f"{odd}/x"], capture_output=True)
+            self.assertFalse(Path(odd, "x").exists(), "a mount without :rw must be read-only")
+            run("exec", desktop, "touch", f"{shared}/x")
+            self.assertTrue(Path(shared, "x").exists())
+            host = json.loads(deskbox.docker("inspect", f"deskbox-{desktop}"))[0]["HostConfig"]
+            self.assertEqual((host["NetworkMode"], host["CapDrop"], host["SecurityOpt"], host["Privileged"]),
+                             ("none", ["ALL"], ["no-new-privileges"], False))
+
+    def test_viewer(self):
+        desktop = run("up")
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        viewing, arguments = subprocess.Popen([str(CLI), "view", desktop], stdout=subprocess.PIPE, text=True), ""
+        while viewing.poll() is None:  # what other users of the host can see meanwhile
+            arguments += subprocess.run(["ps", "axo", "args"], capture_output=True, text=True).stdout
+        link = viewing.communicate()[0].strip()
+        host, port = link.split("//")[1].split("/")[0].split(":")
+        self.assertEqual(host, "127.0.0.1")
+        listening = [line.split()[1] for line in Path("/proc/net/tcp").read_text().splitlines()
+                     if line.split()[1].endswith(f":{int(port):04X}") and line.split()[3] == "0A"]
+        address = "".join(f"{byte:02X}" for byte in reversed(socket.inet_aton(host)))
+        self.assertEqual(listening, [f"{address}:{int(port):04X}"], "the viewer listens on that address only")
+        self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
+        self.assertEqual(run("exec", desktop, "x11vnc", "-query", "viewonly").splitlines()[-1], "ans=viewonly:1",
+                         "the VNC server itself must refuse input")
+        password = link.split("password=")[1].split("&")[0]
+        self.assertFalse(password in arguments, "the viewer password must not be in process arguments")
+        self.assertEqual(run("view", desktop), link, "a second call reuses the viewer")
+        with mock.patch.dict(os.environ, DESKBOX_VIEW_ADDRESS=""):  # such as from a command that printed nothing
+            self.assertEqual(run("view", desktop), link)
+        with mock.patch.dict(os.environ, DESKBOX_VIEW_ADDRESS="::1"):
+            other = run("view", desktop).split("#")[0]
+        self.assertTrue(other.startswith("http://[::1]:"), other)
+        self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", other]).returncode, 0)
+        run("down", desktop)
+        time.sleep(1)
+        self.assertNotEqual(subprocess.run(["curl", "-s", "-o", "/dev/null", f"http://{host}:{port}/"]).returncode, 0)
+
+
+    def test_a_viewer_whose_machine_vanished_is_let_go(self):
+        done = subprocess.run(
+            ["docker", "run", "--rm", "--init", "--network", "none", "--cap-add", "NET_ADMIN",
+             "--entrypoint", "python3", "--mount", f"type=bind,source={CLI.resolve()},target=/deskbox,readonly",
+             "--mount", f"type=bind,source={FIXTURES},target=/tests,readonly",
+             deskbox.default_image(), "/tests/lost_viewer.py"], capture_output=True, text=True)
+        self.assertEqual(done.stdout.strip(), "let go", done.stderr)
+
+
+class Lifetime(unittest.TestCase):
+    def test_starts_from_an_installed_package(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for command in ([sys.executable, "-m", "venv", folder],
+                            [f"{folder}/bin/pip", "install", "--quiet", str(FIXTURES.parent)]):
+                done = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            installed = f"{folder}/bin/deskbox"
+            desktop = subprocess.check_output([installed, "up"], text=True).strip()
+            self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+            link = subprocess.check_output([installed, "view", desktop], text=True)
+            self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
+            shipped = {path.name for path in Path(folder).glob("lib/python*/site-packages/deskbox/image/*")}
+        self.assertEqual(shipped, set(os.listdir(CLI.resolve().parent / "image")))
+
+    def test_starts_for_any_host_user(self):
+        output = subprocess.run(
+            ["docker", "run", "--rm", "--init", "--network", "none", "--cap-drop", "ALL", "--user", "1234:1234",
+             deskbox.default_image(), "lease", "0"], capture_output=True, text=True)
+        self.assertEqual(output.returncode, 0, output.stderr)
+
+    def test_who_keeps_a_desktop_alive(self):
+        self.addCleanup(setattr, deskbox, "LEASE_SECONDS", deskbox.LEASE_SECONDS)
+        deskbox.LEASE_SECONDS = 8
+        abandoned, recorded, watched, executing = (deskbox.up() for _ in range(4))
+        for desktop in (watched, executing):
+            self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        deskbox.record(recorded)
+        deskbox.view(watched)
+        deskbox.docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
+        worker = threading.Thread(target=deskbox.exec_, args=(executing, ["sleep", "18"]))
+        worker.start()
+        time.sleep(16)
+        self.assertEqual([exists(d) for d in (abandoned, recorded, watched, executing)], [False, False, True, True],
+                         "abandoned, recorded, watched, executing")
+        worker.join()
+
+    def test_killing_the_mcp_owner_in_the_middle_of_a_call_removes_its_desktops(self):
+        client = Client()
+        self.addCleanup(client.close)
+        first, second = client.text("up"), client.text("up")
+        client.text("view", desktop=second)
+        client.start("exec", desktop=first, command=["sleep", "600"])
+        time.sleep(0.5)
+        os.kill(client.process.pid, signal.SIGKILL)
+        self.assertTrue(gone_within(first, 5) and gone_within(second, 5))
+
+
+class Mcp(unittest.TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.addCleanup(self.client.close)
+
+    def test_every_tool_and_requests_sent_ahead(self):
+        client = self.client
+        client.send("initialize", protocolVersion="2025-06-18")
+        self.assertEqual(client.reply()["result"]["serverInfo"]["name"], "deskbox")
+        client.send("tools/list")
+        tools = {tool["name"]: tool for tool in client.reply()["result"]["tools"]}
+        self.assertEqual([name for name, tool in tools.items() if tool["annotations"]["readOnlyHint"]], ["list"])
+        desktop = client.text("up")
+        with tempfile.TemporaryDirectory() as folder:
+            calls = {
+                "launch": {"command": ["xev"]}, "see": {}, "click": {"x": 5, "y": 5}, "type": {"text": "a"},
+                "key": {"keys": ["b"]}, "scroll": {"x": 5, "y": 5}, "move": {"x": 5, "y": 5},
+                "drag": {"from_x": 5, "from_y": 5, "to_x": 50, "to_y": 5}, "exec": {"command": ["id"]},
+                "record": {}, "view": {}}
+            sent = [client.start(name, desktop=desktop, **arguments) for name, arguments in calls.items()]
+            for name, number in zip(calls, sent):  # all were sent before the first reply was read
+                reply = client.reply()
+                self.assertEqual(reply["id"], number)
+                self.assertNotIn("isError", reply["result"], f"{name}: {reply}")
+                if name == "see":
+                    self.assertTrue(base64.b64decode(reply["result"]["content"][1]["data"]).startswith(b"\x89PNG"))
+                    window = int(reply["result"]["content"][0]["text"].splitlines()[1].split()[0])
+            client.text("focus", desktop=desktop, window=window)
+            client.text("record", desktop=desktop, save=f"{folder}/v.mp4")
+        self.assertIn(desktop, client.text("list"))
+        client.text("down", desktop=desktop)
+        self.assertEqual(set(tools), {*calls, "up", "focus", "list", "down"})
+
+    def test_no_line_or_call_ends_the_server(self):
+        client = self.client
+        desktop = client.text("up")
+        client.line(b"")
+        for line in (b"{not json", b"[]", b'"text"', b"\xff\xfe", b'{"id": 1, "method": "tools/call", "params": "x"}'):
+            client.line(line)
+            self.assertIn("error", client.reply(), line)
+        for tool, arguments in (
+                ("up", {"mount": ["~nosuchuser/x"]}), ("exec", {"desktop": desktop, "command": ["echo", "a\0b"]}),
+                ("exec", {"desktop": desktop, "command": ["echo", "\ud800"]}), ("nosuchtool", {})):
+            self.assertTrue(client.call(tool, **arguments)["isError"], tool)
+        self.assertEqual(client.text("exec", desktop=desktop, command=["echo", "alive"]), "alive")
+
+    def test_arguments_of_the_wrong_type_are_refused(self):
+        client = self.client
+        for tool, arguments in (("key", {"keys": "Return"}), ("click", {"x": "5"}), ("click", {"x": True}),
+                                ("click", {"button": "up"}), ("click", {"colour": "red"})):
+            rest = {"x": 5, "y": 5} if tool == "click" else {}
+            result = client.call(tool, desktop="none", **{**rest, **arguments})
+            self.assertTrue(result.get("isError"))
+            self.assertRegex(result["content"][0]["text"], "must be|Unknown argument", arguments)
+
+    def test_a_stuck_call_blocks_nobody_else_and_can_be_ended(self):
+        client = self.client
+        stuck, other = client.text("up"), client.text("up")
+        first = client.start("exec", desktop=stuck, command=["sh", "-c", "sleep 600; true"])
+        self.assertEqual(client.text("exec", desktop=other, command=["echo", "free"]), "free")
+        client.line(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": first}}).encode())
+        # The next reply is for this call: a cancelled one gets none, and its process is gone.
+        left = client.text("exec", desktop=stuck, command=["sh", "-c", "pgrep -x sleep || echo none"])
+        self.assertEqual(left, "none")
+        second = client.start("exec", desktop=stuck, command=["xev"])
+        time.sleep(0.5)
+        down = client.start("down", desktop=stuck)
+        replies = {reply["id"]: reply["result"] for reply in (client.reply(), client.reply())}
+        self.assertEqual(replies[down]["content"][0]["text"], f"Removed {stuck}")
+        self.assertTrue(replies[second]["isError"])
+
+
+if __name__ == "__main__":
+    unittest.main()

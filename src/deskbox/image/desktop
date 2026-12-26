@@ -1,0 +1,30 @@
+#!/bin/bash
+# The container's main process. It starts the desktop and ends when the owner is gone, which ends the
+# container and everything in it.
+#   desktop held          the owner holds our stdin open (deskbox mcp)
+#   desktop lease SECONDS  the owner touches /tmp/lease with every command (deskbox up)
+set -eu
+echo "agent:x:$(id -u):$(id -g)::$HOME:/bin/bash" >>/etc/passwd
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+# Xvfb reports its display number once it accepts clients. Without -fakescreenfps, programs that wait
+# for the display's clock get one frame a second.
+read -r _ < <(Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -fakescreenfps 60 -displayfd 1 2>/tmp/xvfb.log)
+# Logs go to files: over MCP nobody reads our stderr, and a full pipe would stop the desktop.
+dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS" 2>/tmp/dbus.log
+openbox 2>/tmp/openbox.log &
+cua-driver serve --no-overlay >/tmp/cua-driver.log 2>&1 &
+touch /tmp/lease
+until cua-driver call list_windows '{}' >/dev/null 2>&1; do sleep 0.05; done
+touch /tmp/ready
+
+# A person watching keeps the desktop: an established (01) connection to a viewer port, 5900 or 5901.
+watched() { grep -qE '^ *[0-9]+: [0-9A-F]+:170[CD] [0-9A-F]+:[0-9A-F]+ 01 ' /proc/net/tcp; }
+
+case "$1" in
+  held) cat >/dev/null ;;
+  lease)
+    while (( $(date +%s) - $(stat -c %Y /tmp/lease) < $2 )); do
+      sleep 2
+      if watched; then touch /tmp/lease; fi
+    done ;;
+esac
