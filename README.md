@@ -1,8 +1,29 @@
-# deskbox
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png">
+  <img alt="deskbox - Private Linux desktops for coding agents to test any GUI app. A terminal session with deskbox commands beside the Inkscape window they control. The x y in the commands match the marked points in the window." src="docs/assets/hero-light.png" width="100%">
+</picture>
+</p>
 
-Private Linux desktops in which coding agents test GUI apps. An agent opens one, launches an app, reads the screen, clicks, types, drags and records a video, and a person can watch. Each desktop is a Docker container with its own screen, mouse, keyboard, clipboard and files. Nothing appears on the host, and nothing is left behind.
+deskbox gives a coding agent a Linux desktop of its own to test GUI apps in. The agent launches an app, reads the screen, clicks, types, drags and records a video, and a person can watch. Each desktop is a Docker container with its own screen, mouse, keyboard, clipboard and files. Nothing appears on the host, and nothing is left behind.
 
-It works with Electron, GTK, Qt and OpenGL apps, native file dialogs and WebGL games. For ordinary web pages, a browser automation tool is the better choice.
+It works with Electron, GTK, Qt and OpenGL apps, native file dialogs and WebGL games, from the shell or as an MCP server. For ordinary web pages, a browser automation tool is the better choice.
+
+## Demo
+
+<!-- To use GitHub's video player, drop the MP4 into a comment or the README editor on github.com and put the user-attachments link it gives you on a line of its own, in place of this picture. -->
+<p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/demo-still.png">
+  <img alt="A scripted deskbox session. It draws a logo in Inkscape, saves it through the file dialog, opens the file in Blender and turns it into a 3D object." src="docs/assets/demo.webp" width="100%">
+</picture>
+</p>
+
+A script runs these commands, not a live agent. Every command and result is real. Waits and some setup steps are cut.
+
+- **Inkscape** lists its controls, so the rectangle tool and the Save button are clicked at the `x y` that `see` prints for them. The file goes through the app's own GTK dialog.
+- **Blender** lists none, so everything there is done by pixel and keyboard shortcut.
 
 ## Quickstart
 
@@ -21,11 +42,11 @@ Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskb
 ### From the shell
 
 ```sh
-id=$(deskbox up --mount ~/app/dist)            # the app's folder, visible inside at the same path, read-only
-deskbox launch "$id" ~/app/dist/My.AppImage    # waits for the window
-deskbox see "$id" --save shot.png              # windows, controls with their x y, and a screenshot
+id=$(deskbox up --mount ~/app/dist)          # the app's folder: same path inside, read-only
+deskbox launch "$id" ~/app/dist/My.AppImage  # waits for the window
+deskbox see "$id" --save shot.png            # windows, controls with x y, a screenshot
 deskbox click "$id" 804 480
-deskbox see "$id" --wait "Open folder"         # waits until that text is on screen
+deskbox see "$id" --wait "Open folder"       # waits until that text is on screen
 deskbox type "$id" "some text"
 deskbox key "$id" Return
 deskbox down "$id"
@@ -38,34 +59,66 @@ The first `up` downloads the [image](#the-image), about 330 MB. `deskbox --help`
 The same commands as tools, over stdio. Run `deskbox up` once in a shell first, so that the download does not run into your client's time limit for a tool call.
 
 ```sh
-claude mcp add --scope user deskbox -- deskbox mcp
-codex mcp add deskbox -- deskbox mcp
+claude mcp add --scope user deskbox -- deskbox mcp     # Claude Code
+codex mcp add deskbox -- deskbox mcp                   # Codex
 ```
 
 Other clients take the command `deskbox` with the argument `mcp`. For agents that use the shell instead, [skills/deskbox](skills/deskbox/SKILL.md) is a skill that explains the commands.
 
+## When to use it
+
+| | deskbox | Browser automation, such as Playwright | `xdotool` on your own X11 screen |
+|:---|:---|:---|:---|
+| **Drives** | X11 desktop apps | Web pages | X11 desktop apps |
+| **Finds controls by** | Accessibility tree, with the `x y` to click | DOM and accessibility tree | Window name or class, not controls |
+| **Native file dialogs** | Yes, with real input | Sets the file without the dialog | Yes, with real input |
+| **Your mouse and keyboard** | Stay yours | Stay yours | Are the ones it moves |
+| **Keeps the app from your files** | Container, only mounted folders | Depends on the browser's sandbox | No |
+| **Screenshots and video** | Built in | Built in | Need other tools |
+| **Runs on** | Linux on x86_64 | Linux, macOS, Windows | Any X11 session |
+
 ## Good to know
 
-- **Only touch desktops you started.** Several agents can share a host, and `deskbox list` shows all of their desktops.
-- **Look after you act.** An action reports that input was sent, not that the app reacted. Run `see` again, and check the result in the app's files where you can. While an app starts it can show one screen briefly and then another, so wait for text that only the screen you want has.
+**Only touch desktops you started.** Several agents can share a host, and `deskbox list` shows all of their desktops.
+
+### Read the screen
+
 - **`see` prints `@ x y` for each control in view.** Pass those numbers to `click`. They are also pixels of the 1280x800 screenshot, so you can click things that have no control: canvases, games, and the native file dialogs of Electron apps. `--find TEXT` also searches controls that are not in view, and `--all` lists them.
+- **Look after you act.** An action reports that input was sent, not that the app reacted. Run `see` again, and check the result in the app's files where you can. While an app starts it can show one screen briefly and then another, so wait for text that only the screen you want has.
 - **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of text fields and dropdowns.
 - **`--wait` can miss short messages.** It reads the screen about once a second in a large app. Wait for what stays, such as the new window title, or check the saved file.
-- **Restart an app** by closing it and running `launch` again. Its settings stay until the desktop ends.
+
+### Control the app
+
 - **Hold a key** with `deskbox key "$id" w --hold-ms 1500`, for games and press-and-hold controls.
+- **Restart an app** by closing it and running `launch` again. Its settings stay until the desktop ends.
+- **Record a video** with `deskbox record "$id"`, then `deskbox record "$id" --save run.mp4` to stop.
+
+### Files, clipboard and network
+
 - **Files:** only the paths given to `--mount` are visible, read-only unless you add `:rw`. The home directory inside is empty and disappears with the desktop. `exec` runs a command inside, for example `deskbox exec "$id" cat /home/agent/.config/app/settings.json`. To copy a file out: `docker cp "deskbox-$id:/home/agent/drawing.svg" .`
 - **Clipboard:** `deskbox exec "$id" xclip -o -selection clipboard` reads it. Use `ctrl+c` and `ctrl+v` in the app to fill and paste it.
 - **Network:** none by default. `up --network` gives internet access, and more: see [Isolation and security](#isolation-and-security).
-- **Video:** `deskbox record "$id"`, then `deskbox record "$id" --save run.mp4` to stop.
 
 ### File dialogs
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/save-dialog-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/save-dialog-light.png">
+  <img alt="Inkscape's native GTK save dialog in a desktop. Four controls are marked with the x y that see prints: the name at 667 47, a file at 521 525, the file type at 558 711 and the Save button at 1230 772." src="docs/assets/save-dialog-light.png" width="100%">
+</picture>
+</p>
+
+The numbers are what `see` prints for this dialog, for example `push button "Save"  @ 1230 772`.
 
 - **Open, in GTK 3 and Electron apps:** press `ctrl+l`, type the full path, then click the Open button. `Return` can be swallowed by the path completion.
 - **Save:** press `ctrl+a` first, because only the name without its extension is selected. Type the full path, then click the Save button.
 - **Open, in GTK 4 apps:** paste the path, then press `Return`. The completion garbles a path that is typed, and the Open button ignores the path. If the dialog is still open, press `Return` again.
 
   ```sh
-  deskbox exec "$id" sh -c 'printf %s "$1" | xclip -selection clipboard' sh "$HOME/app/dist/file.txt"
+  deskbox exec "$id" sh -c 'printf %s "$1" | xclip -selection clipboard' \
+    sh "$HOME/app/dist/file.txt"
   deskbox key "$id" ctrl+l ctrl+v
   deskbox key "$id" Return
   ```
@@ -102,18 +155,23 @@ deskbox launch "$id" "$chrome/chrome" --no-sandbox --use-angle=gl --ignore-gpu-b
 
 The container is the only thing that holds the desktop. When its main process ends, the kernel ends everything inside, so there is no cleanup job that could kill the wrong process.
 
+## How it works
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.png">
+  <img alt="On your machine, a coding agent calls deskbox, which runs Docker. Each desktop is one container. Inside it, Cua Driver sends input to your app on an Xvfb screen of 1280x800 and reads the app's controls through AT-SPI. Openbox manages the windows, ffmpeg records, and x11vnc with noVNC shows the screen on 127.0.0.1. Only mounted folders are visible inside." src="docs/assets/architecture-light.png" width="100%">
+</picture>
+</p>
+
+`deskbox` is one Python file without dependencies. It runs `docker`, and inside the container it calls [Cua Driver](https://github.com/trycua/cua), which reads the accessibility tree and sends real pointer and keyboard events. The rest are Ubuntu packages, among them Xvfb, Openbox, D-Bus, AT-SPI, ffmpeg and x11vnc, plus noVNC and websockify for the viewer.
+
+Every download of the image is pinned: the base image by digest, Ubuntu packages by snapshot date, the others by SHA-256.
+
 ## The image
 
 Each version of deskbox uses the image with the same version. `up` takes `deskbox:VERSION` if this host has it, and otherwise downloads `ghcr.io/chhoumann/deskbox:VERSION`.
-
-To build it yourself, which takes a few minutes:
-
-```sh
-git clone --branch v0.2.0 https://github.com/chhoumann/deskbox && cd deskbox
-docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
-```
-
-An installed deskbox includes the build files too. If the download fails, `up` prints the command that builds from them.
 
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
@@ -122,13 +180,14 @@ FROM ghcr.io/chhoumann/deskbox:0.2.0
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
-Use `FROM deskbox:0.2.0` if you built the image yourself.
+To build the deskbox image yourself, which takes a few minutes:
 
-## How it works
+```sh
+git clone --branch v0.2.0 https://github.com/chhoumann/deskbox && cd deskbox
+docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
+```
 
-`deskbox` is one Python file without dependencies. It runs `docker`, and inside the container it calls [Cua Driver](https://github.com/trycua/cua), which reads the accessibility tree and sends real pointer and keyboard events. The rest are Ubuntu packages, among them Xvfb, Openbox, D-Bus, AT-SPI, ffmpeg and x11vnc, plus noVNC and websockify for the viewer.
-
-Every download of the image is pinned: the base image by digest, Ubuntu packages by snapshot date, the others by SHA-256.
+Then use `FROM deskbox:0.2.0` in your own. An installed deskbox includes the build files too. If the download fails, `up` prints the command that builds from them.
 
 ## Platforms
 
@@ -151,10 +210,19 @@ deskbox keeps an app you are testing away from your files, your screen and other
 
 ## Limits
 
+**Display**
+
 - X11 only. Apps that support only Wayland do not run.
 - Software rendering, no GPU and no sound.
 - One screen of 1280x800.
+
+**Speed**
+
+- `up` takes about 0.6 s once the image is on the host, measured on a 16-thread machine.
 - `see` takes about 0.2 s in a small app, 0.6 s in one that exposes no controls, and 1 to 2 s in a large one such as Inkscape.
+
+**Edge cases**
+
 - A window with more than about 5000 controls, such as a spreadsheet, is not listed completely. `see` says so.
 - If an app returns only the controls of another window of nearly the same size (within 64 pixels), `see` can show those by mistake. Compare with the screenshot.
 - `exec` output and saved recordings are read into host memory without a size limit. `exec` returns text only and exits with 1 when the command fails.
