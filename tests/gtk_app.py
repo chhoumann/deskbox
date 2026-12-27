@@ -1,5 +1,6 @@
-"""Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | many COUNT"""
+"""Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | busy | counter STEPS | many COUNT"""
 import ctypes
+import itertools
 import sys
 
 gtk = ctypes.CDLL("libgtk-3.so.0")
@@ -32,6 +33,28 @@ else:
         gtk.gtk_container_add(box, entry)
         gtk.gtk_container_add(box, combo)
         gtk.gtk_container_add(window, box)
+    elif sys.argv[1] == "busy":
+        spinner = new("spinner")
+        gtk.gtk_widget_set_size_request(spinner, 100, 100)
+        gtk.gtk_spinner_start(spinner)
+        gtk.gtk_container_add(window, spinner)
+    elif sys.argv[1] == "counter":  # stands still for 1.5 s, then climbs by one every 0.4 s
+        glib, label = ctypes.CDLL("libglib-2.0.so.0"), new("label", b"value 0")
+        gtk.gtk_container_add(window, label)
+        values = itertools.count(1)
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def climb(_) -> int:
+            value = next(values)
+            gtk.gtk_label_set_text(label, f"value {value}".encode())
+            return value < int(sys.argv[2])
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def begin(_) -> int:
+            glib.g_timeout_add(400, climb, None)
+            return 0
+
+        glib.g_timeout_add(1500, begin, None)
     else:  # more controls than fit on the screen
         scroller = new("scrolled_window", None, None)
         gtk.gtk_widget_set_size_request(scroller, 400, 300)

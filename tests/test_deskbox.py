@@ -16,12 +16,14 @@ import re
 import shlex
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -136,6 +138,50 @@ class Pure(unittest.TestCase):
         self.assertEqual(deskbox.rows(state, [])[1:],
                          [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
 
+    def screen(self, *points):
+        pixels = bytearray(1280 * 800 * 3)
+        for x, y in points:
+            pixels[(y * 1280 + x) * 3 + 2] = 1  # blue alone
+        return bytes(pixels)
+
+    def test_changes_far_apart_get_a_box_each_and_near_ones_share_one(self):
+        old = self.screen()
+        self.assertEqual(deskbox.changed(old, old), [])
+        self.assertEqual(deskbox.changed(old, self.screen((100, 50), (1279, 799))),
+                         [(68, 20, 140, 92), (1236, 756, 1280, 800)])
+        self.assertEqual(deskbox.changed(old, self.screen((100, 104), (150, 104))), [(68, 68, 188, 140)])
+
+    def test_every_change_is_in_one_of_at_most_three_boxes(self):
+        points = [(40, 40), (640, 60), (1200, 80), (50, 700), (700, 720)]
+        boxes = deskbox.changed(self.screen(), self.screen(*points))
+        self.assertEqual(len(boxes), 3)
+        for x, y in points:
+            self.assertTrue(any(left <= x < right and top <= y < bottom for left, top, right, bottom in boxes))
+
+    def test_a_large_change_shows_the_whole_screen(self):
+        old = self.screen()
+        half, most = self.screen(*((x, 799) for x in range(1280))), self.screen(*((x, y) for x in range(0, 1280, 40)
+                                                                                 for y in range(300, 800, 40)))
+        with mock.patch.dict(deskbox.last_screens, {"d": old}), mock.patch.object(deskbox, "picture", lambda *a: a):
+            self.assertEqual(deskbox.news("d", half, False)[1], [(half, 0, 756, 1280, 800)])
+            deskbox.last_screens["d"] = old
+            self.assertEqual(deskbox.news("d", most, False), ("", [(most,)]))
+
+    def test_a_canvas_is_listed_with_the_end_of_its_text(self):
+        drawn = " ".join(str(n) for n in range(1000)) + " Saved: page 7"
+        tree = f'- [0] frame "App"\n  - [1] canvas "{drawn}"\n  - [2] section "{drawn}"'
+        state = self.state("App", (0, 0, 800, 600), tree, (0, 0, 800, 600), (10, 10, 700, 500), (10, 520, 20, 20))
+        window = {"window_id": 1, "title": "App", "width": 800, "height": 600, "x": 0, "y": 0, "is_on_screen": True}
+        found = deskbox.rows(state, [])
+        with mock.patch.object(deskbox, "look", lambda desktop, chosen: ([window], window, found, "")), \
+                mock.patch.object(deskbox, "screenshot", lambda desktop: bytes(1280 * 800 * 3)):
+            canvas, section = deskbox.see("d")[0].splitlines()[4:6]
+            self.assertRegex(canvas, r'^ canvas "\.\.\..{200}"  @ 360 260$')
+            self.assertIn('Saved: page 7"', canvas)
+            self.assertIn(drawn, section, "only the text of a canvas is cut")
+            self.assertIn(drawn, deskbox.see("d", find="canvas")[0], "find shows it all")
+            self.assertNotIn("did not appear", deskbox.see("d", wait="0 1 2 3", wait_seconds=0)[0])
+
     def test_mounts_that_would_expose_the_host_are_refused(self):
         real_home = Path.home()
         with tempfile.TemporaryDirectory() as folder:
@@ -248,6 +294,23 @@ class Input(unittest.TestCase):
             self.assertIn("Nothing was sent", run("key", self.desktop, "a", "eacute", *hold, ok=False))
             self.assertEqual(len(self.events(log, "KeyPress")), before, "one bad name must stop them all")
 
+    def test_a_drag_through_several_points_is_one_stroke(self):
+        log = run("launch", self.desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
+        sent = run("drag", self.desktop, *"200 200 300 250 400 200 500 300".split())
+        self.assertIn("Sent drag from 200,200 to 500,300 through 2 points", sent)
+        self.assertIn("an x and a y", run("drag", self.desktop, "200", "200", "300", ok=False))
+        self.assertIn("at least two points", run("drag", self.desktop, "200", "200", ok=False))
+        time.sleep(0.3)
+        self.assertEqual((len(self.events(log, "ButtonPress")), len(self.events(log, "ButtonRelease"))), (1, 1))
+        held = [e for e in self.events(log, "MotionNotify") if "state 0x100" in e]
+        places = [tuple(int(n) for n in e.split("root:(")[1].split(")")[0].split(",")) for e in held]
+        for corner in ((300, 250), (400, 200), (500, 300)):
+            self.assertIn(corner, places)
+        self.assertGreater(len(places), 30, "it must not jump from point to point")
+        times = [int(e.split("time ")[1].split(",")[0]) for e in held]
+        gaps = sorted(b - a for a, b in zip(times, times[1:]))
+        self.assertGreaterEqual(gaps[len(gaps) // 2], 16, "a 60 Hz canvas merges moves that come faster")
+
     def test_errors_say_what_to_do(self):
         self.assertIn("Nothing was sent", run("click", self.desktop, "1280", "5", ok=False))
         self.assertIn("Unknown key", run("key", self.desktop, "nosuchkey", ok=False))
@@ -274,7 +337,8 @@ class Stop(unittest.TestCase):
     """A person stops the agent while a call still sends input."""
 
     calls = {"type": {"text": "abcdefghij" * 60}, "key": {"keys": ["a"] * 200},
-             "key held down": {"keys": ["a"], "hold_ms": 8000}, "scroll": {"x": 400, "y": 400, "amount": 5000}}
+             "key held down": {"keys": ["a"], "hold_ms": 8000}, "scroll": {"at": [400, 400], "amount": 5000},
+             "drag": {"points": [[200, 200], [900, 600]] * 8}}
 
     def lets_go(self, client: Client, desktop: str, log: str, stop) -> None:
         """Within a second after the stop, the app gets no more input, and nothing is down."""
@@ -403,6 +467,21 @@ class Screen(unittest.TestCase):
             self.assertIn("did not appear within 1 seconds", text)
             self.assertIn('value="current text"', text)
             self.assertEqual(Path(folder, "s.png").read_bytes()[16:24], b"\0\0\x05\0\0\0\x03\x20")  # 1280 x 800
+
+    def test_a_wait_without_a_text_just_takes_that_long(self):
+        self.app("counter", "5")  # stands still at first, and is done after 3.5 s
+        self.assertIn('"value 0"', run("see", self.desktop))
+        started = time.monotonic()
+        text = run("see", self.desktop, "--wait-seconds", "5")
+        self.assertGreater(time.monotonic() - started, 5)
+        self.assertIn('"value 5"', text)
+
+    def test_a_wait_of_no_seconds_looks_once(self):
+        self.app("fields")
+        started = time.monotonic()
+        self.assertIn("did not appear within 0 seconds", run("see", self.desktop, "--wait", "nosuchtext",
+                                                             "--wait-seconds", "0", ok=False))
+        self.assertLess(time.monotonic() - started, 15)
 
     def test_an_empty_answer_says_why(self):
         self.app("fields")
@@ -577,9 +656,9 @@ class Mcp(unittest.TestCase):
         desktop = client.text("up")
         with tempfile.TemporaryDirectory() as folder:
             calls = {
-                "launch": {"command": ["xev"]}, "see": {}, "click": {"x": 5, "y": 5}, "type": {"text": "a"},
-                "key": {"keys": ["b"]}, "scroll": {"x": 5, "y": 5}, "move": {"x": 5, "y": 5},
-                "drag": {"from_x": 5, "from_y": 5, "to_x": 50, "to_y": 5}, "exec": {"command": ["id"]},
+                "launch": {"command": ["xev"]}, "see": {}, "click": {"at": [5, 5]}, "type": {"text": "a"},
+                "key": {"keys": ["b"]}, "scroll": {"at": [5, 5]}, "move": {"at": [5, 5]},
+                "drag": {"points": [[5, 5], [50, 5]]}, "exec": {"command": ["id"]},
                 "record": {}, "view": {}}
             sent = [client.start(name, desktop=desktop, **arguments) for name, arguments in calls.items()]
             for name, number in zip(calls, sent):  # all were sent before the first reply was read
@@ -594,6 +673,74 @@ class Mcp(unittest.TestCase):
         self.assertIn(desktop, client.text("list"))
         client.text("down", desktop=desktop)
         self.assertEqual(set(tools), {*calls, "up", "focus", "list", "down"})
+
+    def test_the_changes_that_see_shows_add_up_to_the_screen(self):
+        """A client that pastes each picture where the text says must have the real screen after every see."""
+        client, screens, parts = self.client, {}, []
+
+        def pixels(png):  # deskbox writes PNG files without filters
+            width, height = struct.unpack(">II", png[16:24])
+            data = zlib.decompress(png[41:-16])
+            return width, height, [data[y * (width * 3 + 1) + 1:(y + 1) * (width * 3 + 1)] for y in range(height)]
+
+        def see(desktop, **arguments):
+            with tempfile.TemporaryDirectory() as folder:
+                words, *pictures = client.call("see", desktop=desktop, save=f"{folder}/s.png", **arguments)["content"]
+                real = pixels(Path(folder, "s.png").read_bytes())
+            places = re.findall(r"(\d+),(\d+) to (\d+),(\d+) \(add", words["text"]) or [(0, 0, 1280, 800)]
+            for picture, place in zip(pictures, places, strict=bool(pictures)):
+                width, height, lines = pixels(base64.b64decode(picture["data"]))
+                left, top, right, bottom = map(int, place)
+                self.assertEqual((width, height), (right - left, bottom - top))
+                screen = screens.setdefault(desktop, [b""] * 800)
+                for y, line in enumerate(lines, top):
+                    screen[y] = screen[y][:left * 3] + line + screen[y][right * 3:]
+            self.assertEqual(screens[desktop], real[2])
+            parts.append("Only what changed" in words["text"])
+            return words["text"]
+
+        one, two = client.text("up", mount=[str(FIXTURES)]), client.text("up")
+        app = ["python3", f"{FIXTURES}/gtk_app.py"]
+        client.text("launch", desktop=two, command=["xmessage", "second desktop"])
+        client.text("launch", desktop=one, command=[*app, "busy"])  # a spinner that never stops
+        client.text("launch", desktop=one, command=[*app, "fields"])  # a text caret that blinks
+        for desktop in (one, two, one):
+            see(desktop)
+        self.assertIn("looks exactly as in your last see", see(two))
+        client.text("type", desktop=one, text="typed over the caret")
+        see(one)
+        window = re.search(r"(\d+) 'fields' (\d+)x\d+ at (\d+),(\d+)", see(one))
+        x, y = int(window[3]) + int(window[2]) // 2, int(window[4]) - 8  # its title bar
+        client.text("drag", desktop=one, points=[[x, y], [x + 150, y + 200]])
+        see(one)
+        client.text("key", desktop=one, keys=["alt+F4"])
+        self.assertNotIn("'fields'", see(one))
+        see(two)
+        self.assertGreaterEqual(sum(parts), 3)  # else this has only compared whole screens
+        client.text("click", desktop=two, at=[5, 5])
+        slow = client.start("see", desktop=two, wait="never", wait_seconds=2)
+        client.line(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": slow}}).encode())
+        self.assertNotIn("your last see", see(two))  # the client never got the one before
+        for desktop in (one, two):
+            client.text("down", desktop=desktop)
+    def test_the_only_desktop_needs_no_id(self):
+        client = self.client
+        self.assertIn("You have no desktop", client.call("see")["content"][0]["text"])
+        first = client.text("up")
+        self.assertEqual(client.text("exec", command=["echo", "here"]), "here")
+        self.assertIn("Sent left click", client.text("click", at=[5, 5]))
+        client.text("down")
+        self.assertIn("You have no desktop", client.call("see")["content"][0]["text"])
+        self.assertFalse(exists(first))
+
+    def test_of_several_desktops_one_must_be_named(self):
+        client = self.client
+        first, second = client.text("up"), client.text("up")
+        reply = client.call("exec", command=["echo", "here"])
+        self.assertTrue(reply["isError"])
+        self.assertRegex(reply["content"][0]["text"], f"You have 2 desktops: {first}, {second}. Say which")
+        self.assertEqual(client.text("exec", desktop=second, command=["echo", "here"]), "here")
 
     def test_no_line_or_call_ends_the_server(self):
         client = self.client
@@ -610,9 +757,10 @@ class Mcp(unittest.TestCase):
 
     def test_arguments_of_the_wrong_type_are_refused(self):
         client = self.client
-        for tool, arguments in (("key", {"keys": "Return"}), ("click", {"x": "5"}), ("click", {"x": True}),
+        for tool, arguments in (("key", {"keys": "Return"}), ("click", {"at": "5,5"}), ("click", {"at": [5, True]}),
+                                ("click", {"at": [5]}), ("drag", {"points": [5, 5, 9, 9]}),
                                 ("click", {"button": "up"}), ("click", {"colour": "red"})):
-            rest = {"x": 5, "y": 5} if tool == "click" else {}
+            rest = {"at": [5, 5]} if tool == "click" else {}
             result = client.call(tool, desktop="none", **{**rest, **arguments})
             self.assertTrue(result.get("isError"))
             self.assertRegex(result["content"][0]["text"], "must be|Unknown argument", arguments)

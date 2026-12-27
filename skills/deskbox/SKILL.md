@@ -15,25 +15,25 @@ id=$(deskbox up --mount ~/app/dist)          # visible inside at the same path, 
 deskbox launch "$id" ~/app/dist/My.AppImage  # waits until the app opens a window
 deskbox see "$id" --save shot.png            # windows, controls with "@ x y", and a screenshot
 deskbox click "$id" 804 480
-deskbox see "$id" --wait "Open folder"       # up to 30 s; change with --wait-seconds
+deskbox see "$id" --wait "Open folder"       # up to 30 s (change with --wait-seconds; alone it just waits)
 deskbox type "$id" "some text"               # text starting with "-": deskbox type "$id" -- "-x"
 deskbox key "$id" ctrl+a Delete Return       # pressed in order
 deskbox down "$id"                           # always clean up when done
 ```
 
-- **Hidden controls:** `see --find TEXT` also searches controls that are not in view; `see --all` lists all of them.
-- **Other input:** `scroll`, `drag`, `move` (hover), and `focus` (bring a window ID from `see` to the front). Hold a key for games or press-and-hold controls with `deskbox key "$id" w --hold-ms 1500` (max 10000). In `key`, `ctrl+A` sends lowercase `a`; name `shift` explicitly (`ctrl+shift+a`).
+- **Hidden controls and canvas text:** `see --find TEXT` also searches controls not in view and shows full canvas text (without `--find`, `see` trims long canvas text to its end after `...`); `see --all` lists hidden controls too.
+- **Other input:** `scroll`, `drag` (two or more `x y` points in one stroke), `move` (hover), and `focus` (bring a window ID from `see` to the front). Hold a key for games or press-and-hold controls with `deskbox key "$id" w --hold-ms 1500` (max 10000). In `key`, `ctrl+A` sends lowercase `a`; name `shift` explicitly (`ctrl+shift+a`).
 - **Files and clipboard:** Mounted paths appear inside at their host path, while `$HOME` inside the container is an empty `/home/agent` that vanishes on `down`. Run commands inside with `deskbox exec "$id" cat /home/agent/.config/app/settings.json`, copy files out with `docker cp "deskbox-$id:/home/agent/drawing.svg" .`, and read the clipboard with `deskbox exec "$id" xclip -o -selection clipboard`.
 - **Video:** `deskbox record "$id"` starts; `deskbox record "$id" --save run.mp4` stops and writes the MP4.
 - **Live viewer:** `deskbox view "$id"` prints a read-only browser link listening on `127.0.0.1`, or on the host address in `DESKBOX_VIEW_ADDRESS` (`--control` gives mouse and keyboard). The URL fragment holds the password, so treat the link as a secret.
-- **MCP (`deskbox mcp`):** Exposes the same commands as stdio tools, and `see` returns the screenshot inline as an image. MCP desktops have no idle timeout and end when the client disconnects, so call `down` when finished.
+- **MCP (`deskbox mcp`):** Exposes the same commands as stdio tools, and `see` returns inline screenshots (only what changed after the first look). MCP desktops have no idle timeout and end when the client disconnects, so call `down` when finished.
 
 ## Rules
 
 - **Only touch desktops you started.** `deskbox list` shows every running desktop on the host, including other agents' sessions.
 - **Look after you act.** Input commands confirm only that events were sent, not that the app reacted. Run `see` again, and verify the result in files where you can.
 - **Trust the screenshot over the control list for state.** Some switches and boxes report the wrong state or none, and Electron and Chromium do not report text-field or dropdown values.
-- **Click by pixel when there are no controls.** Canvas and game surfaces and Electron's native file dialogs expose no controls; screenshot pixels are the `x y` of `click`.
+- **Click by pixel when there are no controls.** Canvas and game surfaces and Electron's native file dialogs expose no controls; full-screen pixels are the coordinates for `click`.
 - **Wait for text that stays.** `--wait` polls repeatedly and can miss brief notifications. Wait for a window title or check the output file instead.
 - **Never browse untrusted sites with `--network` and a `:rw` mount.** Network is off by default; `--network` uses Docker's default bridge (internet, other networked desktops, and bridge-reachable host services). Electron runs with its sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`) and Chromium needs `--no-sandbox`, so the container is the only boundary.
 - **Mount only the folder the app needs.** `up` refuses your home directory and its parents, `/tmp` itself, sockets, anything under `/proc`, `/sys`, `/dev`, or `/run`, and system folders the desktop needs itself (`/bin`, `/etc`, `/lib`, `/lib64`, `/opt`, `/sbin`, `/usr`, though not paths inside them). Sensitive paths like `~/.ssh` or `/var` are still accepted, and any Unix socket inside a mounted directory can be used from inside even without `--network`.
