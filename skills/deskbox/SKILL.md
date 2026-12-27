@@ -6,7 +6,7 @@ compatibility: Requires Docker and the deskbox CLI on x86_64 Linux.
 
 # Deskbox
 
-[`chhoumann/deskbox`](https://github.com/chhoumann/deskbox) runs a private 1280x800 X11 desktop in a Docker container with its own screen, mouse, keyboard, clipboard, and `/home/agent`. The default image is used locally or pulled from `ghcr.io/chhoumann/deskbox:<version>` (matching `deskbox --version`). Run `deskbox --help` and `deskbox COMMAND --help` for all commands and flags.
+[`chhoumann/deskbox`](https://github.com/chhoumann/deskbox) runs a private 1280x800 X11 desktop in a Docker container with its own screen, mouse, keyboard, clipboard, and `/home/agent`. The default image is used locally or pulled from `ghcr.io/chhoumann/deskbox:<version>` (matching `deskbox --version`). After upgrading deskbox, start a new desktop and rebuild any custom image. Run `deskbox --help` and `deskbox COMMAND --help` for all commands and flags.
 
 ## Workflow
 
@@ -32,9 +32,9 @@ deskbox down "$id"                           # always clean up when done
 
 - **Only touch desktops you started.** `deskbox list` shows every running desktop on the host, including other agents' sessions.
 - **Look after you act.** Input commands confirm only that events were sent, not that the app reacted. Run `see` again, and verify the result in files where you can.
-- **Trust the screenshot over the control list for state.** Some toggles report `checked=false` while on, and Electron and Chromium do not report text-field or dropdown values.
-- **Click by pixel when there are no controls.** Canvases, games, and Electron's native file dialogs expose no controls; screenshot pixels are the `x y` of `click`.
-- **Wait for text that stays.** `--wait` polls about once a second in large apps and can miss brief notifications. Wait for a window title or check the output file instead.
+- **Trust the screenshot over the control list for state.** Some switches and boxes report the wrong state or none, and Electron and Chromium do not report text-field or dropdown values.
+- **Click by pixel when there are no controls.** Canvas and game surfaces and Electron's native file dialogs expose no controls; screenshot pixels are the `x y` of `click`.
+- **Wait for text that stays.** `--wait` polls repeatedly and can miss brief notifications. Wait for a window title or check the output file instead.
 - **Never browse untrusted sites with `--network` and a `:rw` mount.** Network is off by default; `--network` uses Docker's default bridge (internet, other networked desktops, and bridge-reachable host services). Electron runs with its sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`) and Chromium needs `--no-sandbox`, so the container is the only boundary.
 - **Mount only the folder the app needs.** `up` refuses your home directory and its parents, `/tmp` itself, sockets, anything under `/proc`, `/sys`, `/dev`, or `/run`, and system folders the desktop needs itself (`/bin`, `/etc`, `/lib`, `/lib64`, `/opt`, `/sbin`, `/usr`, though not paths inside them). Sensitive paths like `~/.ssh` or `/var` are still accepted, and any Unix socket inside a mounted directory can be used from inside even without `--network`.
 
@@ -66,7 +66,7 @@ Without `--use-angle=gl --ignore-gpu-blocklist`, WebGL pages stay blank with no 
 
 ## Extra packages
 
-Extend the base image (matching `deskbox --version`) and pass it with `deskbox up --image NAME`:
+Extend the base image (matching `deskbox --version`) and pass it with `deskbox up --image NAME` (`up` refuses images built from another version):
 
 ```dockerfile
 FROM ghcr.io/chhoumann/deskbox:<version>

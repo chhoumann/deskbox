@@ -16,6 +16,7 @@ Actions report that input was sent, not that the app reacted: check with `see`.
 import argparse
 import asyncio
 import base64
+import contextlib
 import inspect
 import json
 import os
@@ -26,13 +27,14 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from collections.abc import Callable
 from typing import IO, Annotated, Any, Literal, cast, get_args, get_origin
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
 WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
 # An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
@@ -41,6 +43,7 @@ LEASE_SECONDS = 30 * 60
 MEMORY = "4g"  # two to three times what Obsidian or Blender used in our tests
 READ_MS = 10_000  # the driver's own limit of 1 s cuts large apps short on a busy host; only a hung app gets here
 HOLD_MS = 10_000  # longer than any press-and-hold gesture, short enough that the next command is not left waiting
+CLICKS, WHEEL_STEPS = 3, 50  # the most that Cua Driver sends in one call. It leaves out the rest without a word
 LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
 VIEWER_LOST_SECONDS = 120  # how long the machine of a viewer may be silent, e.g. while it changes networks
 CPUS = "4"  # software rendering would otherwise take every core of a shared host
@@ -69,13 +72,26 @@ def docker(*args: str, stdin: bytes = b"") -> bytes:
     return done.stdout
 
 
-def running() -> list[str]:
-    names = docker("ps", "--filter", "label=deskbox", "--format", "{{.Names}}").decode().split()
-    return [name.removeprefix("deskbox-") for name in names]
+def running() -> dict[str, str]:
+    """The desktops on this host, each with the version of its image. Before 0.2.1 images did not name it."""
+    lines = docker("ps", "--filter", "label=deskbox", "--format", '{{.Names}} {{.Label "deskbox.version"}}').decode()
+    desktops = (line.partition(" ") for line in lines.splitlines())
+    return {name.removeprefix("deskbox-"): version for name, _, version in desktops}
 
 
 def gone(desktop: str) -> Problem:
     return Problem(f"No desktop {desktop!r}. It may have ended. Start one with: deskbox up")
+
+
+def check_desktop(desktop: str) -> None:
+    """After a failed command: raises what is wrong with the desktop itself, if anything. lifeline makes input fail in a
+    desktop of another version."""
+    desktops = running()
+    if desktop not in desktops:
+        raise gone(desktop)
+    if desktops[desktop] != VERSION:
+        raise Problem(f"Desktop {desktop} runs deskbox {desktops[desktop] or 'before 0.2.1'}, and this is {VERSION}. "
+                      "Start a new one with: deskbox up")
 
 
 def inside(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
@@ -84,15 +100,35 @@ def inside(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
         return docker("exec", "-i", f"deskbox-{desktop}", "sh", "-c", 'touch /tmp/lease; exec "$@"', "sh", *command,
                       stdin=stdin)
     except Problem:
-        if desktop not in running():
-            raise gone(desktop) from None
+        check_desktop(desktop)
         raise
 
 
-def cua(desktop: str, tool: str, **args: Any) -> dict[str, Any]:
+def act(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
+    """Runs a command that sends input to the screen. It ends, and lets go of all keys and buttons, when the client
+    cancels the call or when this process dies, however it dies: both close the pipe that lifeline watches."""
+    if cancellation.cancelled():  # between two parts of one call
+        raise Problem("The call was cancelled. Nothing more was sent.")
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            ["docker", "exec", "-i", f"deskbox-{desktop}", "sh", "-c", 'touch /tmp/lease; exec "$@"', "sh", "lifeline",
+             VERSION, *command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as child:
+        pipe, output = cast(IO[bytes], child.stdin), cast(IO[bytes], child.stdout)
+        with contextlib.suppress(BrokenPipeError):  # the desktop is gone, which the exit code says too
+            pipe.write(json.dumps(stdin.decode()).encode() + b"\n")
+            pipe.flush()
+        cancellation.on_cancel(pipe.close)
+        out = output.read()
+        if child.wait():
+            check_desktop(desktop)
+            errors.seek(0)
+            raise Problem((errors.read() + out).decode(errors="replace").strip() or f"{command[0]} failed")
+    return out
+
+
+def cua(desktop: str, tool: str, run: Callable[..., bytes] = inside, **args: Any) -> dict[str, Any]:
     """Calls one Cua Driver tool in the desktop."""
     try:
-        out = inside(desktop, "cua-driver", "call", tool, stdin=json.dumps(args).encode())
+        out = run(desktop, "cua-driver", "call", tool, stdin=json.dumps(args).encode())
     except Problem as problem:
         try:
             raise Problem(json.loads(str(problem))["refusal"]["message"]) from None
@@ -106,7 +142,7 @@ def cua(desktop: str, tool: str, **args: Any) -> dict[str, Any]:
 
 def send(desktop: str, tool: str, **args: Any) -> None:
     """Sends real pointer or keyboard input to the screen, as a person at the desktop would."""
-    cua(desktop, tool, target={"kind": "desktop", "display_id": "primary"}, **args)
+    cua(desktop, tool, act, target={"kind": "desktop", "display_id": "primary"}, **args)
 
 
 def on_screen(*points: tuple[int, int]) -> None:
@@ -187,6 +223,10 @@ def up(
         image = default_image()
     elif not docker("images", "-q", "--", image).strip():
         raise Problem(f"Image {image} is not on this host. Build or pull it first.")
+    labels = json.loads(docker("image", "inspect", "--format", "{{json .Config.Labels}}", "--", image)) or {}
+    if (version := labels.get("deskbox.version")) != VERSION:
+        raise Problem(f"Image {image} was built from deskbox {version or 'before 0.2.1'}, and this is {VERSION}. "
+                      f"Build it again FROM {IMAGES[1]}")
     desktop = secrets.token_hex(3)
     held = server_mode
     command = [
@@ -419,6 +459,8 @@ def click(
 ) -> str:
     """Click a point on the screen."""
     on_screen((x, y))
+    if not 1 <= count <= CLICKS:
+        raise Problem(f"count must be between 1 and {CLICKS}. Nothing was sent.")
     send(desktop, "click", x=x, y=y, button=button, count=count, modifier=hold)
     return f"Sent {button} click x{count} at {x},{y}"
 
@@ -446,7 +488,10 @@ def scroll(
 ) -> str:
     """Turn the mouse wheel at a point."""
     on_screen((x, y))
-    send(desktop, "scroll", x=x, y=y, direction=direction, amount=amount)
+    if amount < 1:
+        raise Problem("amount must be at least 1. Nothing was sent.")
+    for sent in range(0, amount, WHEEL_STEPS):
+        send(desktop, "scroll", x=x, y=y, direction=direction, amount=min(WHEEL_STEPS, amount - sent))
     return f"Sent {amount} wheel steps {direction} at {x},{y}"
 
 
@@ -465,7 +510,7 @@ def key(
     """Press keys or hotkeys."""
     if not 0 <= hold_ms <= HOLD_MS:
         raise Problem(f"hold_ms must be between 0 and {HOLD_MS}. Nothing was sent.")
-    inside(desktop, "presskey", str(hold_ms), *keys)
+    act(desktop, "presskey", str(hold_ms), *keys)
     return f"Held {' '.join(keys)} for {hold_ms} ms" if hold_ms else f"Pressed {' '.join(keys)}"
 
 
@@ -670,7 +715,7 @@ def call(name: str, arguments: Any) -> dict[str, Any]:
 
 
 class Cancellation:
-    """Lets the client end a running call. Only exec needs it: every other call ends by itself."""
+    """Lets the client end a running call. Commands and input need it: every other call ends by itself."""
 
     def __init__(self) -> None:
         self.thread = threading.local()
@@ -682,6 +727,9 @@ class Cancellation:
             self.stops[request] = stop
             if request in self.asked:
                 stop()
+
+    def cancelled(self) -> bool:
+        return getattr(self.thread, "request", None) in self.asked
 
     def cancel(self, request: Any) -> None:
         self.asked.add(request)
@@ -712,6 +760,7 @@ def mcp() -> None:
             previous.join()
         cancellation.thread.request = request
         result = None if request in cancellation.asked else call(name, arguments)
+        cancellation.stops.pop(request, None)
         if request not in cancellation.asked:
             answer(request, result=result)
 

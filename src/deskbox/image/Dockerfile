@@ -51,7 +51,7 @@ RUN mkdir -p /opt/novnc /opt/websockify \
  `# Without capabilities or setuid, a writable passwd file gives nobody more rights.` \
  && userdel --remove ubuntu 2>/dev/null && chmod 666 /etc/passwd
 
-COPY --chmod=755 desktop presskey /usr/local/bin/
+COPY --chmod=755 desktop presskey lifeline /usr/local/bin/
 
 # Everything else in the image carries its own licence files. The archive of Cua Driver does not.
 COPY --chmod=644 THIRD_PARTY_NOTICES.md /usr/share/doc/deskbox/
@@ -66,6 +66,10 @@ ADD --checksum=sha256:f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c790727
     https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.86.0/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md \
     /usr/share/doc/cua-driver/
 LABEL org.opencontainers.image.source=https://github.com/chhoumann/deskbox
+# Images built from this one have both too, and so do their desktops. deskbox works only with its own version: up reads
+# the label, and lifeline compares the variable with the version of the program that wants to send input.
+ENV DESKBOX_VERSION=0.2.1
+LABEL deskbox.version=$DESKBOX_VERSION
 
 # The desktop's addresses are fixed, so every `docker exec` finds it without a wrapper.
 ENV HOME=/home/agent LANG=C.UTF-8 DISPLAY=:0 XDG_RUNTIME_DIR=/tmp/run DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/run/bus \

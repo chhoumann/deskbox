@@ -32,12 +32,12 @@ You need Linux on x86_64, Docker 25 or newer that your user can run, Python 3.10
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.2.0
-pipx install git+https://github.com/chhoumann/deskbox@v0.2.0
-pip install git+https://github.com/chhoumann/deskbox@v0.2.0     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.2.1
+pipx install git+https://github.com/chhoumann/deskbox@v0.2.1
+pip install git+https://github.com/chhoumann/deskbox@v0.2.1     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.2.0 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.2.1 deskbox --help`.
 
 ### From the shell
 
@@ -176,18 +176,22 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.2.0
+FROM ghcr.io/chhoumann/deskbox:0.2.1
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
 To build the deskbox image yourself, which takes a few minutes:
 
 ```sh
-git clone --branch v0.2.0 https://github.com/chhoumann/deskbox && cd deskbox
+git clone --branch v0.2.1 https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 ```
 
-Then use `FROM deskbox:0.2.0` in your own. An installed deskbox includes the build files too. If the download fails, `up` prints the command that builds from them.
+Then use `FROM deskbox:0.2.1` in your own.
+
+After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
+
+An installed deskbox includes the build files too. If the download fails, `up` prints the command that builds from them.
 
 ## Platforms
 
