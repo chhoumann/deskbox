@@ -138,6 +138,20 @@ class Pure(unittest.TestCase):
         self.assertEqual(deskbox.rows(state, [])[1:],
                          [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
 
+    def test_a_popup_without_entries_only_covers(self):
+        tree = '- [0] frame "App"\n  - [1] push button "Save"\n  - [2] push button "Quit"'
+        window = self.state("App", (0, 0, 800, 600), tree, (0, 0, 800, 600), (100, 100, 80, 30), (300, 100, 80, 30))
+        outside, tooltip = ({"window_id": i, "bounds": {"x": x, "y": x, "width": 100, "height": 100}}
+                            for i, x in ((1, -100), (2, 90)))
+        window["popups"] = [outside, tooltip]
+        # The driver answers for a tooltip with the window again.
+        read = mock.Mock(return_value={**window, "popup": True, "window_bounds": tooltip["bounds"]})
+        states, popups = deskbox.with_popups(window, read)
+        self.assertEqual(read.call_args_list, [mock.call(window_id=2)])
+        self.assertEqual([row for state in states for row in deskbox.rows(state, [], popups)],
+                         [('frame "App"', "@ 400 300"), (' push button "Save"', "(covered by a popup)"),
+                          (' push button "Quit"', "@ 340 115")])
+
     def screen(self, *points):
         pixels = bytearray(1280 * 800 * 3)
         for x, y in points:
@@ -569,6 +583,38 @@ class Screen(unittest.TestCase):
         self.app("dialog")
         text = run("see", self.desktop)
         self.assertRegex(text, r'push button "Yes"  @ \d+ \d+')
+
+    def test_open_menus_show_their_entries(self):
+        self.app("menu")
+
+        def point(text: str, label: str) -> tuple[str, ...]:
+            places = re.findall(rf'"{label}".*  @ (\d+) (\d+)$', text, re.M)
+            self.assertEqual(len(places), 1, f"{label!r} must be listed once with its point:\n{text}")
+            return places[0]
+
+        def opened(button: str) -> str:
+            x, y = point(run("see", self.desktop), button)  # the menu opens to the right of the pointer
+            run("click", self.desktop, str(int(x) - 20), y, "--button", "right")
+            return run("see", self.desktop, "--wait-seconds", "1")
+
+        text = opened("button 1")
+        for label in ("Copy", "More", "Rename"):
+            point(text, label)
+        self.assertRegex(text, r'"button 2"  \(covered by a popup\)')
+        point(text, "button 7")
+        self.assertNotIn("Deep", text, "its submenu is closed")
+        run("click", self.desktop, *point(run("see", self.desktop, "--find", "rename"), "Rename"))
+        text = run("see", self.desktop, "--wait", "chose Rename")
+        self.assertNotRegex(text, r'"Copy"|"Rename"|covered')
+        point(text, "button 2")
+
+        run("move", self.desktop, *point(opened("button 1"), "More"))
+        run("click", self.desktop, *point(run("see", self.desktop, "--wait", "Deep"), "Deep"))
+        run("see", self.desktop, "--wait", "chose Deep")
+
+        run("click", self.desktop, *point(run("see", self.desktop), "Bar"))
+        run("click", self.desktop, *point(run("see", self.desktop, "--wait", "Bar entry"), "Bar entry"))
+        run("see", self.desktop, "--wait", "chose Bar entry")
 
     def test_values_of_fields(self):
         self.app("fields")

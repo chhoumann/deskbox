@@ -233,6 +233,7 @@ deskbox keeps an app you are testing away from your files, your screen and other
 **Edge cases**
 
 - A window with more than about 5000 controls, such as a spreadsheet, is not listed completely. `see` says so.
+- The context menus of Qt apps expose no entries. Click them by pixel.
 - If an app returns only the controls of another window of nearly the same size (within 64 pixels), `see` can show those by mistake. Compare with the screenshot.
 - `exec` output and saved recordings are read into host memory without a size limit. `exec` returns text only and exits with 1 when the command fails.
 - If Cua Driver crashes inside a desktop, start a new one with `down` and `up`.

@@ -18,6 +18,7 @@ import ast
 import asyncio
 import base64
 import contextlib
+import functools
 import importlib.machinery
 import importlib.util
 import inspect
@@ -370,13 +371,20 @@ def exec_(
     return out
 
 
-def rows(state: dict[str, Any], above: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """The window's accessibility tree as (text, place). The place is the point to click, or empty when the
-    control is not in view. above are the windows in front of this one."""
+SCREEN = {"x": 0, "y": 0, "width": WIDTH, "height": HEIGHT}
+COVERED = "(covered by another window)"
 
-    def within(box: dict[str, Any], x: int, y: int) -> bool:
-        return bool(box["x"] <= x < box["x"] + box["width"] and box["y"] <= y < box["y"] + box["height"])
 
+def within(box: dict[str, Any], x: int, y: int) -> bool:
+    return bool(box["x"] <= x < box["x"] + box["width"] and box["y"] <= y < box["y"] + box["height"])
+
+
+# Indent, element index or "", text, center, and whether it is an entry of a menu or list that opens as a popup
+Control = tuple[int, str, str, Point | None, bool]
+
+
+def tree(state: dict[str, Any]) -> list[Control]:
+    """The controls of one window or popup, without those of the app's other windows."""
     bounds, title = state["window_bounds"], state.get("window_title")
     frames = {str(e["element_index"]): e.get("frame") for e in state["elements"]}
     others = (e.get("frame") for e in state.get("observations", []))  # frames of the rows without index, in order
@@ -398,9 +406,27 @@ def rows(state: dict[str, Any], above: list[dict[str, Any]]) -> list[tuple[str, 
     starts = [i for i, row in enumerate(parsed) if row[0] == 0]
     blocks = [parsed[a:b] for a, b in zip(starts, [*starts[1:], None])]
     own = [b for b in blocks if title and f'"{title}"' in b[0][2]] or [b for b in blocks if fits(b[0][3])]
+    if "popup" in state:  # a tree of entries without a window, or else the app's window once more
+        own = [] if starts else [parsed]
 
-    out: list[tuple[str, str]] = []
+    out: list[Control] = []
+    opener: int | None = None  # the indent of the menu or combo box that the row is in
     for indent, index, text, frame in (row for block in own for row in block):
+        if opener is not None and indent <= opener:
+            opener = None
+        center = (int(frame["x"] + frame["w"] / 2), int(frame["y"] + frame["h"] / 2)) if frame else None
+        out.append((indent, index, text, center, "popup" in state or opener is not None))
+        if opener is None and re.match(r'(menu|menu item|combo box) ["=]', text):
+            opener = indent
+    return out
+
+
+def rows(state: dict[str, Any], above: list[dict[str, Any]], popups: list[dict[str, Any]] = []
+         ) -> list[tuple[str, str]]:
+    """The window's accessibility tree as (text, place). The place is the point to click, or empty when the
+    control is not in view. above are the windows in front of this one, popups the bounds of its menus and tooltips."""
+    out: list[tuple[str, str]] = []
+    for indent, index, text, center, entry in tree(state):
         text = re.sub(r" \[actions=\[[^]]*\]\]| actions=\[[^]]*\]", "", text)
         label = found[1] if (found := re.search(r'"\s*([^"].*?)\s*"', text)) else ""
         if not label and re.match(r"(section|panel|filler|frame|unknown|group|static)\b", text):
@@ -410,12 +436,28 @@ def rows(state: dict[str, Any], above: list[dict[str, Any]]) -> list[tuple[str, 
         if re.match(r"(entry|text|combo box)\b", text) and "value=" not in text:
             text += " (no value reported)"  # empty, or a Chromium app: the driver has no values for those
         place = ""
-        if frame:
-            x, y = int(frame["x"] + frame["w"] / 2), int(frame["y"] + frame["h"] / 2)
-            if within(bounds, x, y) and 0 <= x < WIDTH and 0 <= y < HEIGHT:
-                place = "(covered by another window)" if any(within(w, x, y) for w in above) else f"@ {x} {y}"
+        if center and within(SCREEN, *center):
+            if any(within(popup, *center) for popup in popups):
+                place = "@ {} {}".format(*center) if entry else "(covered by a popup)"
+            elif within(state["window_bounds"], *center):
+                place = COVERED if any(within(w, *center) for w in above) else "@ {} {}".format(*center)
         out.append((" " * (indent // 2) + text, place))
     return out
+
+
+def with_popups(state: dict[str, Any], read: Callable[..., dict[str, Any]]
+                ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The answers that together list a window and its open menus, front first, and the bounds of its popups."""
+    states = [state]
+    popups = {p["window_id"]: p["bounds"] for p in state.get("popups", [])  # some wait outside the screen
+              if p["bounds"]["x"] + p["bounds"]["width"] > 0 and p["bounds"]["y"] + p["bounds"]["height"] > 0}
+    for popup, box in popups.items():
+        # The window itself lists the menus of its menu bar, and a menu its submenus.
+        if not any(entry and center and within(box, *center) for part in states for *_, center, entry in tree(part)):
+            with contextlib.suppress(Problem):  # it has closed meanwhile
+                answer = read(window_id=popup)
+                states[:0] = [answer] if "window_bounds" in answer else []
+    return states, list(popups.values())
 
 
 def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[tuple[str, str]], str]:
@@ -427,15 +469,19 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
             raise Problem(f"No window {window}. Open: {'; '.join(map(describe, windows)) or 'none'}")
         if not chosen:
             return windows, None, [], ""
+        read = functools.partial(cua, desktop, "get_window_state", pid=chosen["pid"], full_output=True,
+                                 include_screenshot=False, timeout_ms=READ_MS)
         try:
-            state = cua(desktop, "get_window_state", pid=chosen["pid"], window_id=chosen["window_id"],
-                        full_output=True, include_screenshot=False, timeout_ms=READ_MS)
+            state = read(window_id=chosen["window_id"])
         except Problem as problem:
             return windows, chosen, [], f"Reading the controls failed, use the screenshot or try again: {problem}"
         if "window_bounds" not in state:
             continue  # it closed while the driver was reading it
         above = [w for w in windows[:windows.index(chosen)] if w["is_on_screen"]]
-        found = rows(state, above) if chosen["is_on_screen"] else [(text, "") for text, _ in rows(state, [])]
+        states, popups = with_popups(state, read)
+        found = [row for part in states for row in rows(part, above, popups)]
+        if not chosen["is_on_screen"]:
+            found = [(text, "") for text, _ in rows(state, [])]
         note = ""
         if state.get("truncation_reason") in ("node_budget", "huge_container"):
             note = "INCOMPLETE: part of this window has thousands of controls, which are left out. Work there by pixel."
@@ -445,7 +491,7 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
             note = "This app exposes no controls. Work from the screenshot."
         elif not found:
             note = "This window exposes no controls. Work from the screenshot."
-        if not chosen["is_on_screen"] or any(place.startswith("(") for _, place in found):
+        if not chosen["is_on_screen"] or any(place == COVERED for _, place in found):
             state_word = "partly or fully covered" if chosen["is_on_screen"] else "minimised"
             note += f" This window is {state_word}. Before you click in it, run focus with {chosen['window_id']}."
         return windows, chosen, found, note.strip()

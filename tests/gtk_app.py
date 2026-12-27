@@ -1,4 +1,5 @@
-"""Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | busy | counter STEPS | many COUNT"""
+"""Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | busy | menu | counter STEPS |
+many COUNT"""
 import ctypes
 import itertools
 import sys
@@ -17,6 +18,28 @@ def button(kind: str, label: str) -> ctypes.c_void_p:
     make = getattr(gtk, f"gtk_{kind}_new_with_label")
     make.restype = ctypes.c_void_p
     return ctypes.c_void_p(make(label.encode()))
+
+
+def menu(*entries: tuple[str, ctypes.c_void_p | None]) -> ctypes.c_void_p:
+    """A menu of labels, each with its submenu. An entry without one becomes the title of the window when chosen."""
+    made = new("menu")
+    for label, submenu in entries:
+        item = button("menu_item", label)
+        gtk.gtk_menu_shell_append(made, item)
+        if submenu:
+            gtk.gtk_menu_item_set_submenu(item, submenu)
+        else:
+            gtk.g_signal_connect_data(item, b"activate", choose, None, None, 0)
+    gtk.gtk_widget_show_all(made)
+    return made
+
+
+gtk.gtk_menu_item_get_label.restype = ctypes.c_char_p
+
+
+@ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+def choose(item, _) -> None:
+    gtk.gtk_window_set_title(window, b"chose " + gtk.gtk_menu_item_get_label(ctypes.c_void_p(item)))
 
 
 if sys.argv[1] == "dialog":  # a question with Yes and No, and no window title
@@ -38,6 +61,23 @@ else:
         gtk.gtk_widget_set_size_request(spinner, 100, 100)
         gtk.gtk_spinner_start(spinner)
         gtk.gtk_container_add(window, spinner)
+    elif sys.argv[1] == "menu":  # in a menu bar, and one that a right click on the buttons opens
+        bar, top = new("menu_bar"), button("menu_item", "Bar")
+        gtk.gtk_menu_item_set_submenu(top, menu(("Bar entry", None)))
+        gtk.gtk_menu_shell_append(bar, top)
+        gtk.gtk_container_add(box, bar)
+        for number in range(8):
+            gtk.gtk_container_add(box, button("button", f"button {number}"))
+        gtk.gtk_container_add(window, box)
+        context = menu(("Copy", None), ("More", menu(("Deep", None))), ("Rename", None))
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        def pressed(_, event, __) -> int:
+            gtk.gtk_menu_popup_at_pointer(context, ctypes.c_void_p(event))
+            return 1
+
+        gtk.gtk_widget_add_events(window, 1 << 8)  # GDK_BUTTON_PRESS_MASK
+        gtk.g_signal_connect_data(window, b"button-press-event", pressed, None, None, 0)
     elif sys.argv[1] == "counter":  # stands still for 1.5 s, then climbs by one every 0.4 s
         glib, label = ctypes.CDLL("libglib-2.0.so.0"), new("label", b"value 0")
         gtk.gtk_container_add(window, label)
