@@ -68,7 +68,7 @@ ADD --checksum=sha256:f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c790727
 LABEL org.opencontainers.image.source=https://github.com/chhoumann/deskbox
 # Images built from this one have both too, and so do their desktops. deskbox works only with its own version: up reads
 # the label, and lifeline compares the variable with the version of the program that wants to send input.
-ENV DESKBOX_VERSION=0.3.0
+ENV DESKBOX_VERSION=0.4.0
 LABEL deskbox.version=$DESKBOX_VERSION
 
 # The desktop's addresses are fixed, so every `docker exec` finds it without a wrapper.

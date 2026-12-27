@@ -32,12 +32,12 @@ You need Linux on x86_64, Docker 25 or newer that your user can run, Python 3.10
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.3.0
-pipx install git+https://github.com/chhoumann/deskbox@v0.3.0
-pip install git+https://github.com/chhoumann/deskbox@v0.3.0     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.4.0
+pipx install git+https://github.com/chhoumann/deskbox@v0.4.0
+pip install git+https://github.com/chhoumann/deskbox@v0.4.0     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.3.0 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.0 deskbox --help`.
 
 ### From the shell
 
@@ -94,6 +94,7 @@ Other clients take the command `deskbox` with the argument `mcp`. A client with 
 
 - **Hold a key** with `deskbox key "$id" w --hold-ms 1500`, for games and press-and-hold controls.
 - **Draw a curve** by giving `drag` more points: `deskbox drag "$id" 100 300 140 260 200 250 260 290` is one stroke through all four.
+- **Fast or repetitive work:** `deskbox script "$id" "$(cat play.py)"` runs a small Python script in the desktop, for games, moving targets and long forms. It has only the functions that `deskbox script --help` lists, and no files, processes or network. It ends when you stop the command.
 - **Restart an app** by closing it and running `launch` again. Its settings stay until the desktop ends.
 - **Record a video** with `deskbox record "$id"`, then `deskbox record "$id" --save run.mp4` to stop.
 
@@ -179,18 +180,18 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.3.0
+FROM ghcr.io/chhoumann/deskbox:0.4.0
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
 To build the deskbox image yourself, which takes a few minutes:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/chhoumann/deskbox && cd deskbox
+git clone --branch v0.4.0 https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 ```
 
-Then use `FROM deskbox:0.3.0` in your own.
+Then use `FROM deskbox:0.4.0` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
 
@@ -208,6 +209,7 @@ An installed deskbox includes the build files too. If the download fails, `up` p
 deskbox keeps an app you are testing away from your files, your screen and other desktops. It is not made to contain hostile software: containers share the host's kernel.
 
 - **Container:** no capabilities, `no-new-privileges`, Docker's default seccomp profile, its AppArmor profile where the host uses AppArmor, your own user id, 4 GB of memory, 4 CPUs.
+- **Scripts:** a script is checked before it runs and gets only the functions listed in its help. That limits what a mistaken script can do. The container is the boundary, for scripts as for apps, and a script can do what a person at the keyboard can.
 - **Mounts:** the container has no Docker socket and nothing of your home directory. `up` refuses to mount your home directory and its parents, `/tmp`, a socket, anything under `/proc`, `/sys`, `/dev` and `/run`, and system folders that the desktop needs itself, such as `/etc` and `/usr`. It accepts everything else, including folders with secrets such as `~/.ssh`, so mount only what the app needs. A socket inside a folder that you do mount can be used from inside, even without network.
 - **The mount check has a gap.** If another process replaces the folder with a link between the check and the start of the container, Docker mounts what the link points to. Do not mount a folder whose parent can be written to by something you do not trust, such as an app in a desktop with a `:rw` mount.
 - **`--network`** uses Docker's default bridge. Besides the internet it reaches other desktops with network, and services on the host that its firewall lets containers reach.

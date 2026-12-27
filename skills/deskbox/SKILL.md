@@ -26,7 +26,7 @@ deskbox down "$id"                           # always clean up when done
 - **Files and clipboard:** Mounted paths appear inside at their host path, while `$HOME` inside the container is an empty `/home/agent` that vanishes on `down`. Run commands inside with `deskbox exec "$id" cat /home/agent/.config/app/settings.json`, copy files out with `docker cp "deskbox-$id:/home/agent/drawing.svg" .`, and read the clipboard with `deskbox exec "$id" xclip -o -selection clipboard`.
 - **Video:** `deskbox record "$id"` starts; `deskbox record "$id" --save run.mp4` stops and writes the MP4.
 - **Live viewer:** `deskbox view "$id"` prints a read-only browser link listening on `127.0.0.1`, or on the host address in `DESKBOX_VIEW_ADDRESS` (`--control` gives mouse and keyboard). The URL fragment holds the password, so treat the link as a secret.
-- **MCP (`deskbox mcp`):** Exposes the same commands as stdio tools, and `see` returns inline screenshots (only what changed after the first look). MCP desktops have no idle timeout and end when the client disconnects, so call `down` when finished.
+- **MCP (`deskbox mcp`):** Exposes the same commands as stdio tools; `see` and `script` return inline screenshots (only what changed after the first look). MCP desktops have no idle timeout and end when the client disconnects, so call `down` when finished.
 
 ## Rules
 
@@ -37,6 +37,15 @@ deskbox down "$id"                           # always clean up when done
 - **Wait for text that stays.** `--wait` polls repeatedly and can miss brief notifications. Wait for a window title or check the output file instead.
 - **Never browse untrusted sites with `--network` and a `:rw` mount.** Network is off by default; `--network` uses Docker's default bridge (internet, other networked desktops, and bridge-reachable host services). Electron runs with its sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`) and Chromium needs `--no-sandbox`, so the container is the only boundary.
 - **Mount only the folder the app needs.** `up` refuses your home directory and its parents, `/tmp` itself, sockets, anything under `/proc`, `/sys`, `/dev`, or `/run`, and system folders the desktop needs itself (`/bin`, `/etc`, `/lib`, `/lib64`, `/opt`, `/sbin`, `/usr`, though not paths inside them). Sensitive paths like `~/.ssh` or `/var` are still accepted, and any Unix socket inside a mounted directory can be used from inside even without `--network`.
+
+## Scripts
+
+Run a short Python script inside the desktop with `deskbox script "$id" "$(cat play.py)"` (`--seconds` 1 to 600, default 60). Run `deskbox script --help` for its functions.
+
+- **When to use it:** Loops of waiting, measuring, and correcting (games, moving targets), and long repeated work (filling many fields or repeating input steps).
+- **When not to use it:** Work where each step needs a look at the picture; use `see` and the individual input commands instead.
+- **Reading the screen:** Check whether `see` lists the text in view (including canvas text) or as a window title; numbers or text drawn only as a picture (images, WebGL, 3D views, apps without accessibility) cannot be read as text, though `pixel`, `blobs`, and `grab` can read colors anywhere on screen.
+- **Behavior and limits:** Scripts have no files, processes, or network; the container is the boundary. Stopping, failing, or timing out ends the script and releases held keys and mouse buttons. A runtime error or timeout normally reports the failing line, last inputs, and printed output (so `print` progress), but if killed for hanging in one step or running out of memory, all three are lost; look at the screen before acting again, as inputs may already have been sent. On the CLI, `script` prints text only (use `see` for a screenshot).
 
 ## File dialogs
 
