@@ -32,12 +32,12 @@ You need Linux on x86_64, Docker 25 or newer that your user can run, Python 3.10
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.2.1
-pipx install git+https://github.com/chhoumann/deskbox@v0.2.1
-pip install git+https://github.com/chhoumann/deskbox@v0.2.1     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.3.0
+pipx install git+https://github.com/chhoumann/deskbox@v0.3.0
+pip install git+https://github.com/chhoumann/deskbox@v0.3.0     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.2.1 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.3.0 deskbox --help`.
 
 ### From the shell
 
@@ -56,14 +56,14 @@ The first `up` downloads the [image](#the-image), about 330 MB. `deskbox --help`
 
 ### As an MCP server
 
-The same commands as tools, over stdio. Run `deskbox up` once in a shell first, so that the download does not run into your client's time limit for a tool call.
+The same commands as tools, over stdio. `see` returns the screenshot as an image. After the first it shows only the parts that changed, with their place on the screen, or the whole again when most of it changed. `full` always shows the whole. Run `deskbox up` once in a shell first, so that the download does not run into your client's time limit for a tool call.
 
 ```sh
 claude mcp add --scope user deskbox -- deskbox mcp     # Claude Code
 codex mcp add deskbox -- deskbox mcp                   # Codex
 ```
 
-Other clients take the command `deskbox` with the argument `mcp`. For agents that use the shell instead, [skills/deskbox](skills/deskbox/SKILL.md) is a skill that explains the commands.
+Other clients take the command `deskbox` with the argument `mcp`. A client with one desktop can leave out its id, and gives points as `[x, y]`. For agents that use the shell instead, [skills/deskbox](skills/deskbox/SKILL.md) is a skill that explains the commands.
 
 ## When to use it
 
@@ -86,11 +86,14 @@ Other clients take the command `deskbox` with the argument `mcp`. For agents tha
 - **`see` prints `@ x y` for each control in view.** Pass those numbers to `click`. They are also pixels of the 1280x800 screenshot, so you can click things that have no control: canvases, games, and the native file dialogs of Electron apps. `--find TEXT` also searches controls that are not in view, and `--all` lists them.
 - **Look after you act.** An action reports that input was sent, not that the app reacted. Run `see` again, and check the result in the app's files where you can. While an app starts it can show one screen briefly and then another, so wait for text that only the screen you want has.
 - **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of text fields and dropdowns.
+- **To let something load or settle,** use `see "$id" --wait-seconds 5` without `--wait`. It waits that long and then reads the screen.
+- **The text of a canvas** can be long, so `see` shows only its end, after "...". `--find` shows all of it.
 - **`--wait` can miss short messages.** It reads the screen about once a second in a large app. Wait for what stays, such as the new window title, or check the saved file.
 
 ### Control the app
 
 - **Hold a key** with `deskbox key "$id" w --hold-ms 1500`, for games and press-and-hold controls.
+- **Draw a curve** by giving `drag` more points: `deskbox drag "$id" 100 300 140 260 200 250 260 290` is one stroke through all four.
 - **Restart an app** by closing it and running `launch` again. Its settings stay until the desktop ends.
 - **Record a video** with `deskbox record "$id"`, then `deskbox record "$id" --save run.mp4` to stop.
 
@@ -176,18 +179,18 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.2.1
+FROM ghcr.io/chhoumann/deskbox:0.3.0
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
 To build the deskbox image yourself, which takes a few minutes:
 
 ```sh
-git clone --branch v0.2.1 https://github.com/chhoumann/deskbox && cd deskbox
+git clone --branch v0.3.0 https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 ```
 
-Then use `FROM deskbox:0.2.1` in your own.
+Then use `FROM deskbox:0.3.0` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
 

@@ -25,16 +25,18 @@ import re
 import secrets
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 from collections.abc import Callable
 from typing import IO, Annotated, Any, Literal, cast, get_args, get_origin
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
 WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
 # An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
@@ -46,15 +48,20 @@ HOLD_MS = 10_000  # longer than any press-and-hold gesture, short enough that th
 CLICKS, WHEEL_STEPS = 3, 50  # the most that Cua Driver sends in one call. It leaves out the rest without a word
 LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
 VIEWER_LOST_SECONDS = 120  # how long the machine of a viewer may be silent, e.g. while it changes networks
+PARTS = 3  # pictures of one screen at most, for example a control, what it changed and a status line
+MARGIN = 28  # pixels around a change: models read pictures in squares of 28, and a changed digit alone says little
 CPUS = "4"  # software rendering would otherwise take every core of a shared host
+
+
+Point = tuple[int, int]
 
 
 class Problem(Exception):
     """An error the caller can act on. Its text says what to do next."""
 
-    def __init__(self, text: str, png: bytes | None = None) -> None:
+    def __init__(self, text: str, pictures: list[bytes] | None = None) -> None:
         super().__init__(text)
-        self.png = png
+        self.pictures = pictures or []
 
 
 # ------------------------------------------------------------------ containers
@@ -145,7 +152,7 @@ def send(desktop: str, tool: str, **args: Any) -> None:
     cua(desktop, tool, act, target={"kind": "desktop", "display_id": "primary"}, **args)
 
 
-def on_screen(*points: tuple[int, int]) -> None:
+def on_screen(*points: Point) -> None:
     for x, y in points:
         if not (0 <= x < WIDTH and 0 <= y < HEIGHT):
             raise Problem(f"{x},{y} is outside the {WIDTH}x{HEIGHT} screen. Nothing was sent.")
@@ -159,6 +166,17 @@ def windows_of(desktop: str) -> list[dict[str, Any]]:
 def describe(window: dict[str, Any]) -> str:
     text = "{window_id} {title!r} {width}x{height} at {x},{y}".format(**window)
     return text if window["is_on_screen"] else text + " (minimised)"
+
+
+CANVAS_CHARS = 200  # of a canvas's text: a line or two. The end, because Chromium adds new text there
+
+
+def brief(text: str) -> str:
+    """Shortens the text of a canvas. Chromium lists all of it as one label without places, with old text in some."""
+    canvas = re.fullmatch(r'(\s*canvas ")(.*)(".*)', text)
+    if not canvas or len(canvas[2]) <= CANVAS_CHARS:
+        return text
+    return f"{canvas[1]}...{canvas[2][-CANVAS_CHARS:]}{canvas[3]}"
 
 
 def output_file(save: str) -> Path:
@@ -408,15 +426,93 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
         return windows, chosen, found, note.strip()
 
 
+last_screens: dict[str, bytes] = {}  # the pixels of the last screenshot that the MCP client got of each desktop
+
+
+def screenshot(desktop: str) -> bytes:
+    """The screen as rows of red, green and blue bytes."""
+    return inside(desktop, "grab")
+
+
+Box = tuple[int, int, int, int]  # left, top, right, bottom
+
+
+def changed(old: bytes, new: bytes) -> list[Box]:
+    """At most PARTS boxes, with a margin, around everything that differs between two screens."""
+    tile = 16  # pixels, less than MARGIN: comparing finer would hardly make the pictures smaller
+    found = set[tuple[int, int]]()
+    for y in range(HEIGHT):
+        a, b = old[y * WIDTH * 3:(y + 1) * WIDTH * 3], new[y * WIDTH * 3:(y + 1) * WIDTH * 3]
+        if a != b:
+            found |= {(x, y // tile) for x in range(WIDTH // tile)
+                      if a[x * tile * 3:(x + 1) * tile * 3] != b[x * tile * 3:(x + 1) * tile * 3]}
+    boxes = list[Box]()
+    while found:  # changes whose margins touch are one box
+        group, edge = set[tuple[int, int]](), [found.pop()]
+        reach = 2 * MARGIN // tile
+        while edge:
+            x, y = edge.pop()
+            group.add((x, y))
+            near = {(i, j) for i in range(x - reach, x + reach + 1) for j in range(y - reach, y + reach + 1)} & found
+            found -= near
+            edge += near
+        xs, ys = [x for x, _ in group], [y for _, y in group]
+        boxes.append((max(0, min(xs) * tile - MARGIN), max(0, min(ys) * tile - MARGIN),
+                      min(WIDTH, (max(xs) + 1) * tile + MARGIN), min(HEIGHT, (max(ys) + 1) * tile + MARGIN)))
+
+    def joined(a: Box, b: Box) -> Box:
+        return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+
+    while len(boxes) > 1:  # join the two that waste least, while there are too many or while it wastes nothing
+        waste, one, two = min((area(joined(p, q)) - area(p) - area(q), p, q) for p in boxes for q in boxes if p < q)
+        if len(boxes) <= PARTS and waste > 0:
+            break
+        boxes = [box for box in boxes if box not in (one, two)] + [joined(one, two)]
+    return sorted(boxes, key=lambda box: (box[1], box[0]))
+
+
+def area(box: Box) -> int:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def picture(screen: bytes, left: int = 0, top: int = 0, right: int = WIDTH, bottom: int = HEIGHT) -> bytes:
+    """The screen, or a part of it, as a PNG file."""
+    lines = b"".join(b"\0" + screen[(y * WIDTH + left) * 3:(y * WIDTH + right) * 3] for y in range(top, bottom))
+    head = struct.pack(">IIBBBBB", right - left, bottom - top, 8, 2, 0, 0, 0)
+    chunks = ((b"IHDR", head), (b"IDAT", zlib.compress(lines, 1)), (b"IEND", b""))
+    return b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I", len(data)) + kind + data
+                                           + struct.pack(">I", zlib.crc32(kind + data)) for kind, data in chunks)
+
+
+def news(desktop: str, screen: bytes, full: bool) -> tuple[str, list[bytes]]:
+    """What the MCP client has not seen yet of the screen, and a line that says so. Most actions change
+    a small part of the screen, and an agent pays for every picture."""
+    old = None if full else last_screens.get(desktop)
+    last_screens[desktop] = screen
+    if not old:
+        return "", [picture(screen)]
+    if not (boxes := changed(old, screen)):
+        return "No screenshot: the screen looks exactly as in your last see. see with full shows it again.", []
+    if sum(map(area, boxes)) > WIDTH * HEIGHT / 2:  # little to save, and the whole is easier to read
+        return "", [picture(screen)]
+    parts = "; ".join(f"{left},{top} to {right},{bottom} (add {left} to x and {top} to y to click in it)"
+                      for left, top, right, bottom in boxes)
+    return (f"Only what changed since your last see, {len(boxes)} picture{'s'[:len(boxes) > 1]}: {parts}. "
+            "The rest of the screen looks as before."), [picture(screen, *box) for box in boxes]
+
+
 def see(
     desktop: Annotated[str, "Desktop id from up"],
     find: Annotated[str, "Only show controls that contain this text (any case), including hidden ones"] = "",
     wait: Annotated[str, "First wait until this text is in a window title or in view in the window"] = "",
-    wait_seconds: Annotated[int, "How long to wait at most"] = 30,
+    wait_seconds: Annotated[int, "How long to wait at most, 30 if not given. Without wait: just wait this long first, "
+                                 "e.g. for something to load or settle"] = -1,
     window: Annotated[int, "Read this window id instead of the front one"] = 0,
     all: Annotated[bool, "Also list controls that are not in view: closed menus, other tabs, scrolled away"] = False,
     save: Annotated[str, "Write the screenshot to this PNG file on the host"] = "",
-) -> tuple[str, bytes]:
+    full: Annotated[bool, "Only when you no longer have the earlier screenshots: show the whole screen again. "
+                          "Without it you get every change, and the whole screen when most of it changed"] = False,
+) -> tuple[str, list[bytes]]:
     """Read the screen: windows, the front window's controls with the x y to click, and a screenshot.
     Canvas and game surfaces have no controls; work from the screenshot, whose pixels are the x y you click.
     The screenshot is taken just after the controls are read, so on a moving screen the two can differ.
@@ -424,6 +520,10 @@ def see(
     wait reads the screen again and again, about once a second in a large app, so it can miss a message that
     shows only briefly. Check what the message announces instead, such as the saved file."""
     path = output_file(save) if save else None
+    if not wait:
+        time.sleep(max(0, wait_seconds))
+    elif wait_seconds < 0:  # 0 looks once
+        wait_seconds = 30
     deadline = time.monotonic() + wait_seconds
     while True:
         windows, chosen, found, note = look(desktop, window)
@@ -432,62 +532,103 @@ def see(
         if met or time.monotonic() > deadline:
             break
         time.sleep(0.2)
-    png = base64.b64decode(cua(desktop, "get_desktop_state")["screenshot_png_b64"])
+    screen = screenshot(desktop)
     if path:
-        path.write_bytes(png)
+        path.write_bytes(picture(screen))
+    part, pictures = news(desktop, screen, full) if server_mode else ("", list[bytes]())
 
     lines = ["Windows, front first:", *(map(describe, windows) if windows else ["(none)"])]
     if chosen:
         lines += [f"Controls of {chosen['title']!r}:", *([note] if note else [])]
         shown = [r for r in found if find.lower() in r[0].lower()] if find else [r for r in found if all or r[1]]
-        lines += [f"{text}  {place or '(not in view)'}" for text, place in shown]
+        lines += [f"{text if find else brief(text)}  {place or '(not in view)'}" for text, place in shown]
         if find and found and not shown:
             lines.append(f"(none of its {len(found)} controls contains {find!r})")
         elif len(shown) < len(found) and not find:
             lines.append(f"({len(found) - len(shown)} more not in view, such as closed menus: see all, or find)")
     if not met:
         lines.insert(0, f"{wait!r} did not appear within {wait_seconds} seconds. The screen now:")
-        raise Problem("\n".join(lines), png)
-    return "\n".join(lines), png
+    if part:
+        lines.append(part)
+    if not met:
+        raise Problem("\n".join(lines), pictures)
+    return "\n".join(lines), pictures
 
 
 def click(
-    desktop: Annotated[str, "Desktop id from up"], x: int, y: int,
+    desktop: Annotated[str, "Desktop id from up"], at: Annotated[Point, "x y"],
     button: Literal["left", "right", "middle"] = "left",
     count: Annotated[int, "2 for a double click"] = 1,
     hold: Annotated[list[str], "Modifier key held during the click: ctrl, shift or alt"] = [],
 ) -> str:
     """Click a point on the screen."""
-    on_screen((x, y))
+    on_screen(at)
+    x, y = at
     if not 1 <= count <= CLICKS:
         raise Problem(f"count must be between 1 and {CLICKS}. Nothing was sent.")
     send(desktop, "click", x=x, y=y, button=button, count=count, modifier=hold)
     return f"Sent {button} click x{count} at {x},{y}"
 
 
-def move(desktop: Annotated[str, "Desktop id from up"], x: int, y: int) -> str:
+def move(desktop: Annotated[str, "Desktop id from up"], at: Annotated[Point, "x y"]) -> str:
     """Move the pointer without clicking, for hover menus and tooltips."""
-    on_screen((x, y))
+    on_screen(at)
+    x, y = at
     send(desktop, "click", x=x, y=y, button="none")
     return f"Moved the pointer to {x},{y}"
 
 
+MOVE_SECONDS, MOVE_PIXELS = 0.016, 10  # of a drag through several points: one move per frame of a 60 Hz canvas
+# The driver drags in straight lines only, and one line after another would be several strokes.
+STROKE = """
+import ctypes, math, sys, time
+seconds, pixels, *numbers = map(float, sys.argv[1:])
+points = list(zip(numbers[::2], numbers[1::2]))
+x11, xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+display = ctypes.c_void_p(x11.XOpenDisplay(None))
+def send(event, *values):
+    getattr(xtst, event)(display, *values, ctypes.c_ulong(0))
+    x11.XSync(display, 0)
+def move(x, y):
+    send("XTestFakeMotionEvent", 0, round(x), round(y))
+    time.sleep(seconds)
+move(*points[0])
+send("XTestFakeButtonEvent", 1, 1)
+try:
+    for (a, b), (c, d) in zip(points, points[1:]):
+        steps = max(1, math.ceil(math.dist((a, b), (c, d)) / pixels))
+        for i in range(1, steps + 1):
+            move(a + (c - a) * i / steps, b + (d - b) * i / steps)
+finally:
+    send("XTestFakeButtonEvent", 1, 0)
+"""
+
+
 def drag(
-    desktop: Annotated[str, "Desktop id from up"], from_x: int, from_y: int, to_x: int, to_y: int,
+    desktop: Annotated[str, "Desktop id from up"],
+    points: Annotated[list[Point], "x y of the start, of any points on the way, and of the end"],
 ) -> str:
-    """Drag with the left button from one point to another."""
-    on_screen((from_x, from_y), (to_x, to_y))
-    send(desktop, "drag", from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
-    return f"Sent drag from {from_x},{from_y} to {to_x},{to_y}"
+    """Drag with the left button in one stroke: from one point to another, or along a curve through many."""
+    if len(points) < 2:
+        raise Problem("A drag needs at least two points. Nothing was sent.")
+    on_screen(*points)
+    (from_x, from_y), (to_x, to_y) = points[0], points[-1]
+    if len(points) == 2:
+        send(desktop, "drag", from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
+        return f"Sent drag from {from_x},{from_y} to {to_x},{to_y}"
+    act(desktop, "python3", "-c", STROKE, str(MOVE_SECONDS), str(MOVE_PIXELS), *(str(n) for p in points for n in p))
+    return f"Sent drag from {from_x},{from_y} to {to_x},{to_y} through {len(points) - 2} points"
 
 
 def scroll(
-    desktop: Annotated[str, "Desktop id from up"], x: int, y: int,
+    desktop: Annotated[str, "Desktop id from up"], at: Annotated[Point, "x y"],
     direction: Literal["up", "down", "left", "right"] = "down",
     amount: Annotated[int, "Wheel steps"] = 3,
 ) -> str:
     """Turn the mouse wheel at a point."""
-    on_screen((x, y))
+    on_screen(at)
+    x, y = at
     if amount < 1:
         raise Problem("amount must be at least 1. Nothing was sent.")
     for sent in range(0, amount, WHEEL_STEPS):
@@ -633,6 +774,7 @@ def down(desktop: Annotated[str, "Desktop id from up"]) -> str:
     if desktop not in running():
         raise gone(desktop)
     docker("rm", "--force", f"deskbox-{desktop}")
+    last_screens.pop(desktop, None)
     if child := mcp_owned.pop(desktop, None):
         child.wait()
     return f"Removed {desktop}"
@@ -657,20 +799,36 @@ def parameters(function: Callable[..., Any]) -> list[tuple[str, Any, str, Any]]:
 server_mode = False
 
 
+POINT = {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+
+
+def fits(value: Any, kind: dict[str, Any]) -> bool:
+    """Whether a value matches its schema."""
+    if kind["type"] == "array":
+        return (isinstance(value, list) and kind.get("minItems", 0) <= len(value) <= kind.get("maxItems", len(value))
+                and all(fits(item, kind["items"]) for item in value))
+    python = {"string": str, "integer": int, "boolean": bool}[kind["type"]]
+    return type(value) is python and value in kind.get("enum", [value])
+
+
 def schema(function: Callable[..., Any]) -> dict[str, Any]:
     properties: dict[str, Any] = {}
     required = []
     for name, kind, about, default in parameters(function):
         if get_origin(kind) is Literal:
             entry: dict[str, Any] = {"type": "string", "enum": list(get_args(kind))}
+        elif kind == Point:
+            entry = dict(POINT)
         elif get_origin(kind) is list:
-            entry = {"type": "array", "items": {"type": "string"}}
+            entry = {"type": "array", "items": dict(POINT) if kind == list[Point] else {"type": "string"}}
         else:
             entry = {"type": {str: "string", int: "integer", bool: "boolean"}[kind]}
+        if name == "desktop":  # a client's desktops are known, and an id in every call is a quarter of what it writes
+            about = "Only needed when you have several desktops"
         if about:
             entry["description"] = about
         properties[name] = entry
-        if default is inspect.Parameter.empty:
+        if default is inspect.Parameter.empty and name != "desktop":
             required.append(name)
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
@@ -686,31 +844,37 @@ def check(name: str, arguments: Any) -> None:
         raise Problem(f"Unknown argument {', '.join(sorted(wrong))}. {name} takes: {', '.join(spec['properties'])}")
     if missing := set(spec["required"]) - set(arguments):
         raise Problem(f"Missing argument {', '.join(sorted(missing))}")
+    if "desktop" in spec["properties"] and "desktop" not in arguments:
+        mine = held()
+        raise Problem(f"You have {len(mine)} desktops: {', '.join(mine)}. Say which one with desktop." if mine else
+                      "You have no desktop. Start one with up.")
     for argument, value in arguments.items():
         kind = spec["properties"][argument]
-        fits = {"string": isinstance(value, str), "boolean": isinstance(value, bool),
-                "integer": isinstance(value, int) and not isinstance(value, bool),
-                "array": isinstance(value, list) and all(isinstance(item, str) for item in value)}[kind["type"]]
-        if not fits or value not in kind.get("enum", [value]):
-            wanted = {"array": "a list of strings"}.get(kind["type"], f"of type {kind['type']}")
+        if not fits(value, kind):
+            lists = {"string": "a list of strings", "integer": "[x, y]", "array": "a list of [x, y]"}
+            wanted = lists[kind["items"]["type"]] if kind["type"] == "array" else f"of type {kind['type']}"
             raise Problem(f"{argument} must be {' or '.join(kind['enum']) if 'enum' in kind else wanted}, "
                           f"not {json.dumps(value)}. Nothing was sent.")
 
 
+def held() -> list[str]:
+    """The desktops that this connection started and that still run."""
+    return [desktop for desktop, child in list(mcp_owned.items()) if child.poll() is None]
+
+
 def call(name: str, arguments: Any) -> dict[str, Any]:
-    png = None
+    pictures = list[bytes]()
     try:
         check(name, arguments)
         result = COMMANDS[name](**arguments)
-        text, png = result if isinstance(result, tuple) else (result, None)
+        text, pictures = result if isinstance(result, tuple) else (result, [])
         failed = False
     except Problem as problem:
-        text, png, failed = str(problem), problem.png, True
+        text, pictures, failed = str(problem), problem.pictures, True
     except Exception as error:  # a bug in one call must not end the desktops of the others
         text, failed = f"{type(error).__name__}: {error}", True
     content = [{"type": "text", "text": text}]
-    if png:
-        content.append({"type": "image", "data": base64.b64encode(png).decode(), "mimeType": "image/png"})
+    content += [{"type": "image", "data": base64.b64encode(png).decode(), "mimeType": "image/png"} for png in pictures]
     return {"content": content, **({"isError": True} if failed else {})}
 
 
@@ -763,6 +927,8 @@ def mcp() -> None:
         cancellation.stops.pop(request, None)
         if request not in cancellation.asked:
             answer(request, result=result)
+        else:  # the client never got this picture
+            last_screens.pop(str(arguments.get("desktop", "")), None)
 
     def handle(message: dict[str, Any]) -> None:
         method, params, request = message.get("method"), message.get("params") or {}, message.get("id")
@@ -783,6 +949,9 @@ def mcp() -> None:
             # Calls run side by side, but those for one desktop in the order they came. Only down does not wait: it
             # ends the desktop, and with it a call that is stuck.
             name, arguments = str(params.get("name")), params.get("arguments") or {}
+            if isinstance(arguments, dict) and "desktop" not in arguments and len(mine := held()) == 1:
+                if name in COMMANDS and "desktop" in inspect.signature(COMMANDS[name]).parameters:
+                    arguments = {"desktop": mine[0], **arguments}
             desktop = str(arguments.get("desktop", "")) if isinstance(arguments, dict) and name != "down" else ""
             thread = threading.Thread(target=work, args=(request, name, arguments, latest.get(desktop)), daemon=True)
             if desktop:
@@ -813,9 +982,13 @@ def run() -> None:
         doc = inspect.cleandoc(function.__doc__ or "")
         sub = commands.add_parser(name, help=doc.splitlines()[0], description=doc)
         for param, kind, about, default in parameters(function):
+            if param == "full":
+                continue  # --save always writes the whole screen
             if default is inspect.Parameter.empty:
-                nargs = {"command": argparse.REMAINDER, "keys": "+"}.get(param)
-                sub.add_argument(param, type=int if kind is int else str, help=about, nargs=nargs)
+                several: dict[str, Any] = {"command": argparse.REMAINDER, "keys": "+", "points": "+", "at": 2}
+                number = param in ("at", "points") or kind is int
+                sub.add_argument(param, type=int if number else str, help=about, nargs=several.get(param),
+                                 metavar=("X", "Y") if param == "at" else None)
             elif kind is bool:
                 sub.add_argument(f"--{param.replace('_', '-')}", action="store_true", help=about)
             elif get_origin(kind) is list:
@@ -832,6 +1005,10 @@ def run() -> None:
     name = args.pop("name")
     if name == "mcp":
         return mcp()
+    if numbers := args.get("points"):
+        if len(numbers) % 2:
+            raise Problem("Each point needs an x and a y. Nothing was sent.")
+        args["points"] = list(zip(numbers[::2], numbers[1::2]))
     if args.get("command", [])[:1] == ["--"]:
         del args["command"][0]
     result = COMMANDS[name](**args)

@@ -23,7 +23,7 @@ path = "src/deskbox/cli.py"
 
 [tool.ruff]
 line-length = 120
-extend-include = ["src/deskbox/image/presskey", "src/deskbox/image/lifeline", "scripts/cua-notices"]
+extend-include = ["src/deskbox/image/presskey", "src/deskbox/image/grab", "src/deskbox/image/lifeline", "scripts/cua-notices"]
 extension = { "" = "python" }
 
 [tool.ruff.lint]
