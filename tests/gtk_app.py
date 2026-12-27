@@ -68,6 +68,11 @@ else:
         gtk.gtk_container_add(box, bar)
         for number in range(8):
             gtk.gtk_container_add(box, button("button", f"button {number}"))
+        gtk.gtk_combo_box_text_new_with_entry.restype = ctypes.c_void_p
+        editable = ctypes.c_void_p(gtk.gtk_combo_box_text_new_with_entry())
+        gtk.gtk_combo_box_text_append_text(editable, b"one")
+        gtk.gtk_combo_box_set_active(editable, 0)
+        gtk.gtk_container_add(box, editable)
         gtk.gtk_container_add(window, box)
         context = menu(("Copy", None), ("More", menu(("Deep", None))), ("Rename", None))
 

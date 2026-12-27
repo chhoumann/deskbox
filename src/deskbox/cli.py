@@ -386,12 +386,12 @@ Control = tuple[int, str, str, Point | None, bool]
 def tree(state: dict[str, Any]) -> list[Control]:
     """The controls of one window or popup, without those of the app's other windows."""
     bounds, title = state["window_bounds"], state.get("window_title")
-    frames = {str(e["element_index"]): e.get("frame") for e in state["elements"]}
+    elements = {str(e["element_index"]): e for e in state["elements"]}
     others = (e.get("frame") for e in state.get("observations", []))  # frames of the rows without index, in order
     parsed: list[tuple[int, str, str, dict[str, Any] | None]] = []  # indent, element index or "", text, frame
     for line in re.sub("[\ufffc\u200b]", "", state.get("tree_markdown", "")).splitlines():
         if row := re.fullmatch(r"(\s*)- (?:\[(\d+)\] )?(.*)", line):
-            frame = frames.get(row[2]) if row[2] else next(others, None)
+            frame = elements.get(row[2], {}).get("frame") if row[2] else next(others, None)
             parsed.append((len(row[1]), row[2] or "", row[3], frame))
         elif parsed:  # a label with a line break in it
             parsed[-1] = (*parsed[-1][:2], parsed[-1][2] + " " + line, parsed[-1][3])
@@ -409,22 +409,24 @@ def tree(state: dict[str, Any]) -> list[Control]:
     if "popup" in state:  # a tree of entries without a window, or else the app's window once more
         own = [] if starts else [parsed]
 
+    def is_entry(index: str) -> bool:  # not by the indent: the driver leaves out containers without a name
+        element = elements.get(index, {})
+        parent = elements.get(str(element.get("parent_index")), {})
+        if parent.get("role") not in ("menu", "menu item", "combo box"):  # Qt menu bars have menu items only
+            return False
+        return bool(re.search("menu|item|cell", element["role"]))  # not the text of an editable combo box
+
     out: list[Control] = []
-    opener: int | None = None  # the indent of the menu or combo box that the row is in
     for indent, index, text, frame in (row for block in own for row in block):
-        if opener is not None and indent <= opener:
-            opener = None
         center = (int(frame["x"] + frame["w"] / 2), int(frame["y"] + frame["h"] / 2)) if frame else None
-        out.append((indent, index, text, center, "popup" in state or opener is not None))
-        if opener is None and re.match(r'(menu|menu item|combo box) ["=]', text):
-            opener = indent
+        out.append((indent, index, text, center, "popup" in state or is_entry(index)))
     return out
 
 
 def rows(state: dict[str, Any], above: list[dict[str, Any]], popups: list[dict[str, Any]] = []
          ) -> list[tuple[str, str]]:
     """The window's accessibility tree as (text, place). The place is the point to click, or empty when the
-    control is not in view. above are the windows in front of this one, popups the bounds of its menus and tooltips."""
+    control is not in view. above are the windows in front of this one, popups the bounds of its open menus."""
     out: list[tuple[str, str]] = []
     for indent, index, text, center, entry in tree(state):
         text = re.sub(r" \[actions=\[[^]]*\]\]| actions=\[[^]]*\]", "", text)
@@ -447,17 +449,21 @@ def rows(state: dict[str, Any], above: list[dict[str, Any]], popups: list[dict[s
 
 def with_popups(state: dict[str, Any], read: Callable[..., dict[str, Any]]
                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The answers that together list a window and its open menus, front first, and the bounds of its popups."""
+    """The answers that together list a window and its open menus, front first, and the bounds of these menus."""
     states = [state]
-    popups = {p["window_id"]: p["bounds"] for p in state.get("popups", [])  # some wait outside the screen
-              if p["bounds"]["x"] + p["bounds"]["width"] > 0 and p["bounds"]["y"] + p["bounds"]["height"] > 0}
+
+    def has_entries(box: dict[str, Any]) -> bool:
+        return any(entry and center and within(box, *center) for part in states for *_, center, entry in tree(part))
+
+    popups = {p["window_id"]: box for p in state.get("popups", []) if -(box := p["bounds"])["width"] < box["x"] < WIDTH
+              and -box["height"] < box["y"] < HEIGHT}  # some wait outside the screen
     for popup, box in popups.items():
-        # The window itself lists the menus of its menu bar, and a menu its submenus.
-        if not any(entry and center and within(box, *center) for part in states for *_, center, entry in tree(part)):
+        if not has_entries(box):  # the window itself lists the menus of its menu bar, and a menu its submenus
             with contextlib.suppress(Problem):  # it has closed meanwhile
                 answer = read(window_id=popup)
                 states[:0] = [answer] if "window_bounds" in answer else []
-    return states, list(popups.values())
+    # Without entries it is a tooltip, or a panel whose controls the window lists like its own.
+    return states, [box for box in popups.values() if has_entries(box)]
 
 
 def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[tuple[str, str]], str]:
@@ -478,10 +484,13 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
         if "window_bounds" not in state:
             continue  # it closed while the driver was reading it
         above = [w for w in windows[:windows.index(chosen)] if w["is_on_screen"]]
-        states, popups = with_popups(state, read)
-        found = [row for part in states for row in rows(part, above, popups)]
         if not chosen["is_on_screen"]:
             found = [(text, "") for text, _ in rows(state, [])]
+        elif any(w["pid"] == chosen["pid"] for w in above):
+            found = rows(state, above)  # the driver names the popups of the whole app, and they are the front window's
+        else:
+            states, popups = with_popups(state, read)
+            found = [row for part in states for row in rows(part, above, popups)]
         note = ""
         if state.get("truncation_reason") in ("node_budget", "huge_container"):
             note = "INCOMPLETE: part of this window has thousands of controls, which are left out. Work there by pixel."
