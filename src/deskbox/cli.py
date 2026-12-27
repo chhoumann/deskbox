@@ -14,16 +14,21 @@ Actions report that input was sent, not that the app reacted: check with `see`.
 """
 
 import argparse
+import ast
 import asyncio
 import base64
 import contextlib
+import importlib.machinery
+import importlib.util
 import inspect
 import json
+import math
 import os
 import pwd
 import re
 import secrets
 import shlex
+import signal
 import socket
 import struct
 import subprocess
@@ -31,12 +36,13 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zlib
 from pathlib import Path
 from collections.abc import Callable
 from typing import IO, Annotated, Any, Literal, cast, get_args, get_origin
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
 WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
 # An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
@@ -46,6 +52,14 @@ MEMORY = "4g"  # two to three times what Obsidian or Blender used in our tests
 READ_MS = 10_000  # the driver's own limit of 1 s cuts large apps short on a busy host; only a hung app gets here
 HOLD_MS = 10_000  # longer than any press-and-hold gesture, short enough that the next command is not left waiting
 CLICKS, WHEEL_STEPS = 3, 50  # the most that Cua Driver sends in one call. It leaves out the rest without a word
+# As long as the longest foreground command of Claude Code. It must stay below LEASE_SECONDS, which a running script
+# does not renew.
+SCRIPT_SECONDS = 10 * 60
+# Characters of a script's output. Numbers take about a token for two characters, and Claude Code warns about a tool's
+# output from 10,000 tokens on.
+PRINTED = 20_000
+LINE = 200  # enough to recognise a line of the script or an input
+CHANGED = 0.25  # seconds. For an app to notice a changed keyboard. In tests 0.05 was sometimes too short and 0.1 never
 LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
 VIEWER_LOST_SECONDS = 120  # how long the machine of a viewer may be silent, e.g. while it changes networks
 PARTS = 3  # pictures of one screen at most, for example a control, what it changed and a status line
@@ -67,16 +81,23 @@ class Problem(Exception):
 # ------------------------------------------------------------------ containers
 
 mcp_owned: dict[str, subprocess.Popen[bytes]] = {}  # desktops held by this MCP connection
+HERE = ""  # as a desktop's id: the one this process runs in, once run_script has set in_desktop
+in_desktop = False
+
+
+def output_of(command: list[str], stdin: bytes) -> bytes:
+    # Always give it a stdin of its own: ours carries the MCP client's next requests.
+    done = subprocess.run(command, input=stdin, capture_output=True)
+    if done.returncode:
+        raise Problem((done.stderr + done.stdout).decode(errors="replace").strip() or f"{command[:2]} failed")
+    return done.stdout
 
 
 def docker(*args: str, stdin: bytes = b"") -> bytes:
-    try:  # always give it a stdin of its own: ours carries the MCP client's next requests
-        done = subprocess.run(["docker", *args], input=stdin, capture_output=True)
+    try:
+        return output_of(["docker", *args], stdin)
     except FileNotFoundError:
         raise Problem("docker is not installed or not on PATH. deskbox runs each desktop as a container.") from None
-    if done.returncode:
-        raise Problem((done.stderr + done.stdout).decode(errors="replace").strip() or f"docker {args[0]} failed")
-    return done.stdout
 
 
 def running() -> dict[str, str]:
@@ -103,6 +124,8 @@ def check_desktop(desktop: str) -> None:
 
 def inside(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
     """Runs a command in the desktop and renews its lease."""
+    if in_desktop:
+        return output_of(list(command), stdin)
     try:
         return docker("exec", "-i", f"deskbox-{desktop}", "sh", "-c", 'touch /tmp/lease; exec "$@"', "sh", *command,
                       stdin=stdin)
@@ -114,6 +137,8 @@ def inside(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
 def act(desktop: str, *command: str, stdin: bytes = b"") -> bytes:
     """Runs a command that sends input to the screen. It ends, and lets go of all keys and buttons, when the client
     cancels the call or when this process dies, however it dies: both close the pipe that lifeline watches."""
+    if in_desktop:  # a script, which runs under lifeline itself
+        return inside(desktop, *command, stdin=stdin)
     if cancellation.cancelled():  # between two parts of one call
         raise Problem("The call was cancelled. Nothing more was sent.")
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
@@ -578,31 +603,7 @@ def move(desktop: Annotated[str, "Desktop id from up"], at: Annotated[Point, "x 
     return f"Moved the pointer to {x},{y}"
 
 
-MOVE_SECONDS, MOVE_PIXELS = 0.016, 10  # of a drag through several points: one move per frame of a 60 Hz canvas
-# The driver drags in straight lines only, and one line after another would be several strokes.
-STROKE = """
-import ctypes, math, sys, time
-seconds, pixels, *numbers = map(float, sys.argv[1:])
-points = list(zip(numbers[::2], numbers[1::2]))
-x11, xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
-x11.XOpenDisplay.restype = ctypes.c_void_p
-display = ctypes.c_void_p(x11.XOpenDisplay(None))
-def send(event, *values):
-    getattr(xtst, event)(display, *values, ctypes.c_ulong(0))
-    x11.XSync(display, 0)
-def move(x, y):
-    send("XTestFakeMotionEvent", 0, round(x), round(y))
-    time.sleep(seconds)
-move(*points[0])
-send("XTestFakeButtonEvent", 1, 1)
-try:
-    for (a, b), (c, d) in zip(points, points[1:]):
-        steps = max(1, math.ceil(math.dist((a, b), (c, d)) / pixels))
-        for i in range(1, steps + 1):
-            move(a + (c - a) * i / steps, b + (d - b) * i / steps)
-finally:
-    send("XTestFakeButtonEvent", 1, 0)
-"""
+DRAG_SPEED = 600  # pixels a second of a drag through several points: 10 for each frame of a 60 Hz canvas
 
 
 def drag(
@@ -617,7 +618,9 @@ def drag(
     if len(points) == 2:
         send(desktop, "drag", from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
         return f"Sent drag from {from_x},{from_y} to {to_x},{to_y}"
-    act(desktop, "python3", "-c", STROKE, str(MOVE_SECONDS), str(MOVE_PIXELS), *(str(n) for p in points for n in p))
+    # The driver drags in straight lines only, and one line after another would be several strokes.
+    seconds = sum(math.dist(a, b) for a, b in zip(points, points[1:])) / DRAG_SPEED
+    act(desktop, "presskey", "drag", str(seconds), *(str(n) for p in points for n in p))
     return f"Sent drag from {from_x},{from_y} to {to_x},{to_y} through {len(points) - 2} points"
 
 
@@ -666,6 +669,43 @@ def focus(desktop: Annotated[str, "Desktop id from up"], window: Annotated[int, 
                     raise
             return f"Front window: {describe(candidate)}"
     raise Problem(f"No window {window}. Run see for the current ids.")
+
+
+def script(
+    desktop: Annotated[str, "Desktop id from up"],
+    code: Annotated[str, "The script"],
+    seconds: Annotated[int, f"Stop the script after this long, at most {SCRIPT_SECONDS}"] = 60,
+) -> tuple[str, list[bytes]]:
+    """Run a small Python script in the desktop. Worth it when things move or must be answered within a second, or
+    when the same steps repeat many times. Otherwise use the other tools. Returns what it prints and, like see, the
+    screenshot of what changed.
+    An error names the line, so you can go on from there. No imports, try or classes; math is there. A point is
+    (x, y) in pixels of the whole screen, or one of the things found. Colors "#rrggbb", regions (x, y, width, height).
+    controls(text="") -> [{"text", "x", "y"}], the controls in view that contain text. Reads the whole window, which
+    can take seconds on a busy computer: then give the script more seconds
+    wait_for(text, seconds=10) -> the control or window with this text
+    blobs(color, region=screen, tolerance=16) -> [{"x", "y", "w", "h", "pixels"}], areas by size, x, y the center
+    pixel(point) -> color; grab(region) -> pixels, to compare
+    click(point, button="left", count=1); move(point); scroll(point, steps), down > 0
+    drag([point, ...], seconds=0.5) in one stroke; key("ctrl+a", "Return"); key_down(k); key_up(k); type(text)
+    sleep(seconds); now()"""
+    if not 1 <= seconds <= SCRIPT_SECONDS:
+        raise Problem(f"seconds must be between 1 and {SCRIPT_SECONDS}. Nothing was sent.")
+    try:
+        killed = "The script was killed: it took all memory, or hung in one step until its time was over."
+        guard = f'"$@" || {{ code=$?; [ $code != 137 ] || echo "{killed}" >&2; exit $code; }}'
+        # 5 seconds more than the script's own limit, for one that is stuck in a single step and does not notice that.
+        out = act(desktop, "sh", "-c", guard, "sh", "timeout", "--foreground", "-s", "KILL", str(seconds + 5),
+                  "python3", "-c", Path(__file__).read_text(), "run-script", str(seconds), stdin=code.encode())
+        problem = None
+    except Problem as stopped:
+        problem = stopped
+    part, pictures = news(desktop, screenshot(desktop), False) if server_mode else ("", list[bytes]())
+    said = str(problem) if problem else out.decode().rstrip("\n") or "(finished, printed nothing)"
+    text = "\n".join(filter(None, (said, part)))
+    if problem:
+        raise Problem(text, pictures)
+    return text, pictures
 
 
 def record(
@@ -782,7 +822,7 @@ def down(desktop: Annotated[str, "Desktop id from up"]) -> str:
 
 COMMANDS: dict[str, Callable[..., Any]] = {
     f.__name__.rstrip("_"): f
-    for f in (up, launch, see, click, type_, key, scroll, drag, move, focus, exec_, record, view, list_, down)}
+    for f in (up, launch, see, click, type_, key, scroll, drag, move, focus, script, exec_, record, view, list_, down)}
 
 
 def parameters(function: Callable[..., Any]) -> list[tuple[str, Any, str, Any]]:
@@ -792,6 +832,288 @@ def parameters(function: Callable[..., Any]) -> list[tuple[str, Any, str, Any]]:
         kind, about = get_args(p.annotation)[:2] if get_origin(p.annotation) is Annotated else (p.annotation, "")
         out.append((p.name, kind, about, p.default))
     return out
+
+
+# ------------------------------------------------------------------ scripts, in the desktop
+
+SYNTAX = (ast.Module, ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.For, ast.While, ast.If, ast.Break,
+          ast.Continue, ast.Pass, ast.FunctionDef, ast.Return, ast.Global, ast.Nonlocal, ast.Assert, ast.arguments,
+          ast.arg, ast.Lambda, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.Call, ast.keyword, ast.IfExp,
+          ast.NamedExpr, ast.Subscript, ast.Slice, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Starred, ast.ListComp,
+          ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.JoinedStr, ast.FormattedValue,
+          ast.Constant, ast.Name, ast.Attribute, ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
+# Methods of plain values. format is left out, because its text can reach any attribute.
+METHODS = {*"""append extend insert pop remove sort reverse index count copy clear keys values items get update
+    setdefault add discard union split splitlines strip lstrip rstrip join lower upper replace startswith endswith
+    isdigit find""".split(), *(name for name in dir(math) if not name.startswith("_"))}
+BUILTINS = {f.__name__: f for f in (abs, all, any, bool, dict, divmod, enumerate, filter, float, int, len, list, map,
+                                    max, min, range, reversed, round, set, sorted, str, sum, tuple, zip)}
+Region = tuple[int, int, int, int]
+Place = tuple[float, float] | dict[str, Any]  # a point, or something that a script found
+
+
+class Timeout(Exception):
+    pass
+
+
+def compiled(code: str) -> Any:
+    """Refuses everything that could reach outside the functions a script gets. Without attributes other than METHODS,
+    and without imports, no value leads to a file, a process or the network."""
+    try:
+        tree = ast.parse(code, "script")
+    except SyntaxError as error:
+        raise Problem(f"Line {error.lineno}: {error.msg}. Nothing was sent.") from None
+    except (ValueError, RecursionError, MemoryError) as error:  # a null character, or nested too deeply
+        raise Problem(f"The script cannot be read: {error}. Nothing was sent.") from None
+    for node in ast.walk(tree):
+        what = ""
+        if not isinstance(node, SYNTAX):
+            what = type(node).__name__.lower()
+        elif isinstance(node, ast.Attribute) and node.attr not in METHODS:
+            what = f".{node.attr}"
+        elif (name := next((getattr(node, f) for f in ("id", "name", "arg") if hasattr(node, f)), "") or ""
+              ).startswith("__"):
+            what = name
+        if what:
+            raise Problem(f"Line {getattr(node, 'lineno', '?')}: {what} is not available in scripts. Nothing was sent.")
+    return compile(tree, "script", "exec")
+
+
+def rgb(color: str) -> tuple[int, int, int]:
+    if not re.fullmatch("#[0-9a-fA-F]{6}", color):
+        raise Problem(f"{color!r} is not a color such as '#ff0000'")
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
+def spot(at: Place) -> tuple[float, float]:
+    """The point that a script means, if it is on the screen."""
+    if isinstance(at, dict):
+        at = at["x"], at["y"]
+    if not isinstance(at, (tuple, list)) or len(at) != 2:
+        raise Problem(f"{at!r} is not a point. A point is (x, y), or what controls, wait_for or blobs found")
+    x, y = at
+    on_screen((round(x), round(y)))
+    return x, y
+
+
+def helper(name: str) -> Any:
+    """A program of the image as a module: the tools run it, and a script calls its functions."""
+    loader = importlib.machinery.SourceFileLoader(name, f"/usr/local/bin/{name}")
+    module = importlib.util.module_from_spec(importlib.machinery.ModuleSpec(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+class Hands:
+    """What a script can do. Its public methods are the functions of the script."""
+
+    def __init__(self) -> None:
+        self._keys = helper("presskey")
+        self._screen = helper("grab")
+        self._held: dict[str, list[int]] = {}
+        self._sent: list[str] = []
+
+    def _log(self, text: str) -> None:
+        frame = sys._getframe()
+        while frame.f_back and frame.f_code.co_filename != "script":
+            frame = frame.f_back
+        self._sent.append(f"line {frame.f_lineno}: {text}")
+
+    def _release(self) -> None:
+        for number in (1, 2, 3):
+            self._keys.button(number, 0)
+        for codes in self._held.values():
+            self._keys.send(codes, 0)
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def controls(self, text: str = "") -> list[dict[str, Any]]:
+        found = [(label.strip(), place.split()) for label, place in look(HERE, 0)[2] if place.startswith("@")]
+        return [{"text": label, "x": int(place[1]), "y": int(place[2])} for label, place in found
+                if text.lower() in label.lower()]
+
+    def wait_for(self, text: str, seconds: float = 10) -> dict[str, Any]:
+        deadline = time.monotonic() + seconds
+        while True:
+            if found := self.controls(text):
+                return found[0]
+            for w in windows_of(HERE):
+                if text.lower() in w["title"].lower():
+                    return {"text": w["title"], "x": w["x"] + w["width"] // 2, "y": w["y"] + w["height"] // 2}
+            if time.monotonic() > deadline:
+                raise Problem(f"{text!r} did not appear within {seconds} seconds")
+            time.sleep(0.05)
+
+    def grab(self, region: Region) -> bytes:
+        x, y, width, height = map(round, region)
+        if width < 1 or height < 1:
+            raise Problem(f"The region {region} is empty. Regions are (x, y, width, height).")
+        on_screen((x, y), (x + width - 1, y + height - 1))
+        return bytes(self._screen.area(x, y, width, height))
+
+    def pixel(self, at: Place) -> str:
+        x, y = spot(at)
+        blue, green, red, _ = self.grab((round(x), round(y), 1, 1))
+        return f"#{red:02x}{green:02x}{blue:02x}"
+
+    def blobs(self, color: str, region: Region = (0, 0, WIDTH, HEIGHT), tolerance: int = 16) -> list[dict[str, Any]]:
+        x, y, w, h = map(round, region)  # around a moving target, so it can reach past the edge of the screen
+        left, top = max(0, x), max(0, y)
+        width, height = min(WIDTH, x + w) - left, min(HEIGHT, y + h) - top
+        if width < 1 or height < 1:
+            return []
+        pixels = self.grab((left, top, width, height))
+        # Whole planes at a time, because a loop over pixels takes a second in Python: 1 where a channel fits,
+        # and the planes combined as one large number.
+        near = -1
+        for offset, wanted in zip((2, 1, 0), rgb(color)):
+            table = bytes(abs(value - wanted) <= tolerance for value in range(256))
+            near &= int.from_bytes(pixels[offset::4].translate(table), "big")
+        mask = near.to_bytes(width * height, "big")
+        runs: list[tuple[int, int, int]] = []  # row, start, end
+        group: list[int] = []  # for each run, one it touches or itself: following these leads to the blob's main run
+
+        def main_run(i: int) -> int:
+            while group[i] != i:
+                i = group[i]
+            return i
+
+        above = 0  # the first run that can touch the next one
+        for y in range(height):
+            for run in re.finditer(b"\x01+", mask[y * width:(y + 1) * width]):
+                start, end, this = *run.span(), len(runs)
+                runs.append((y, start, end))
+                group.append(this)
+                while runs[above][0] < y - 1 or runs[above][0] == y - 1 and runs[above][2] <= start:
+                    above += 1
+                other = above
+                while runs[other][0] == y - 1 and runs[other][1] < end:
+                    group[main_run(other)] = this
+                    other += 1
+        parts: dict[int, list[tuple[int, int, int]]] = {}
+        for i, item in enumerate(runs):
+            parts.setdefault(main_run(i), []).append(item)
+        found = []
+        for part in parts.values():
+            (y1, _, _), (y2, _, _) = part[0], part[-1]
+            x1, x2 = min(start for _, start, _ in part), max(end for _, _, end in part)
+            found.append({"x": left + (x1 + x2) // 2, "y": top + (y1 + y2 + 1) // 2, "w": x2 - x1, "h": y2 + 1 - y1,
+                          "pixels": sum(end - start for _, start, end in part)})
+        return sorted(found, key=lambda blob: -blob["pixels"])
+
+    def click(self, at: Place, button: str = "left", count: int = 1) -> None:
+        x, y = spot(at)
+        number = {"left": 1, "middle": 2, "right": 3}[button]
+        self._log(f"click {round(x)},{round(y)}")
+        self._keys.motion(x, y)
+        for _ in range(count):
+            self._keys.button(number, 1)
+            time.sleep(self._keys.GAP)
+            self._keys.button(number, 0)
+            time.sleep(self._keys.GAP)
+
+    def move(self, at: Place) -> None:
+        x, y = spot(at)
+        self._log(f"move {round(x)},{round(y)}")
+        self._keys.motion(x, y)
+
+    def scroll(self, at: Place, steps: int) -> None:
+        x, y = spot(at)
+        self._log(f"scroll {round(x)},{round(y)} by {steps}")
+        self._keys.motion(x, y)
+        for _ in range(abs(steps)):
+            self._keys.button(5 if steps > 0 else 4, 1)
+            self._keys.button(5 if steps > 0 else 4, 0)
+            time.sleep(self._keys.GAP)
+
+    def drag(self, points: list[Place], seconds: float = 0.5) -> None:
+        spots = [spot(point) for point in points]
+        if len(spots) < 2:
+            raise Problem("A drag needs at least two points")
+        self._log(f"drag through {len(spots)} points from {spots[0]} to {spots[-1]}")
+        self._keys.drag(spots, seconds)
+
+    def key(self, *keys: str) -> None:
+        self._log(f"key {' '.join(keys)}")
+        self._keys.press(list(keys), 0)
+
+    def key_down(self, key: str) -> None:
+        self._log(f"key_down {key}")
+        self._held[key] = self._keys.combination_codes(key)
+        self._keys.send(self._held[key], 1)
+
+    def key_up(self, key: str) -> None:
+        self._log(f"key_up {key}")
+        self._keys.send(self._held.pop(key, None) or self._keys.combination_codes(key), 0)
+
+    def type(self, text: str) -> None:
+        self._log(f"type {text[:40]!r}")
+        # Cua Driver changes the keyboard for letters without a key, and back afterwards. While Chromium reads a changed
+        # keyboard, it handles keys before a click that was sent ahead of them, and the text lands in another field.
+        pause = 0.0 if all(self._keys.has_key(character) for character in text) else CHANGED
+        time.sleep(pause)
+        type_(HERE, text)
+        time.sleep(pause)
+
+
+def shorten(text: str, limit: int, left_out: int = 0) -> str:
+    """Keeps both ends of a long text: how it began and where it got to."""
+    if len(text) <= limit and not left_out:
+        return text
+    head, tail = text[:limit // 2], text[-(limit // 2):]
+    return f"{head}\n({len(text) - len(head) - len(tail) + left_out} characters left out)\n{tail}"
+
+
+class Output:
+    """What a script prints. It never holds more than it can return."""
+
+    def __init__(self) -> None:
+        self.kept, self.left_out = "", 0
+
+    def print(self, *values: Any, sep: str = " ", end: str = "\n") -> None:
+        self.kept += sep.join(map(str, values)) + end
+        if (more := len(self.kept) - PRINTED) > 0:
+            self.kept = self.kept[:PRINTED // 2] + self.kept[PRINTED // 2 + more:]
+            self.left_out += more
+
+
+def run_script(code: str, seconds: int) -> None:
+    """Runs in the desktop. All that a script can say leaves through one of the calls of shorten here."""
+    try:
+        program = compiled(code)
+    except Problem as problem:
+        sys.exit(shorten(str(problem), PRINTED))
+    hands, output = Hands(), Output()
+    names = {name: getattr(hands, name) for name in dir(hands) if not name.startswith("_")}
+
+    def stop(*_: Any) -> None:
+        raise Timeout(f"The script was still running after {seconds} seconds")
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.alarm(seconds)
+    stopped = ""
+    try:
+        exec(program, {**names, "print": output.print, "math": math, "__builtins__": BUILTINS})
+    except (Exception, SystemExit) as error:
+        lines = [frame.lineno for frame in traceback.extract_tb(error.__traceback__) if frame.filename == "script"]
+        kind = "" if isinstance(error, (Problem, Timeout, SystemExit)) else f"{type(error).__name__}: "
+        line = code.splitlines()[(lines[-1] or 1) - 1].strip() if lines else ""
+        where = f"line {lines[-1]}, {shorten(line, LINE)!r}" if lines else "the start"
+        sent = "; ".join(shorten(item, LINE) for item in hands._sent[-5:]) or "nothing"
+        why = f"{kind}{error}".replace(" Nothing was sent.", "")  # true for this step, not for those before it
+        stopped = (f"Stopped at {where}: {shorten(why, PRINTED // 4)}\n"
+                   f"{len(hands._sent)} inputs were sent, the last ones: {sent}")
+    finally:
+        signal.alarm(0)
+        hands._release()
+    said = shorten(output.kept, PRINTED - len(stopped), output.left_out)
+    if stopped:
+        sys.exit(f"{stopped}\n{said}")
+    sys.stdout.write(said)
 
 
 # ------------------------------------------------------------------ MCP over stdio
@@ -980,7 +1302,8 @@ def run() -> None:
     commands = parser.add_subparsers(dest="name", required=True, metavar="COMMAND")
     for name, function in COMMANDS.items():
         doc = inspect.cleandoc(function.__doc__ or "")
-        sub = commands.add_parser(name, help=doc.splitlines()[0], description=doc)
+        sub = commands.add_parser(name, help=doc.splitlines()[0], description=doc,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
         for param, kind, about, default in parameters(function):
             if param == "full":
                 continue  # --save always writes the whole screen
@@ -999,6 +1322,11 @@ def run() -> None:
                                  help=about, choices=get_args(kind) or None)
     about_mcp = "Serve the commands as MCP tools over stdio. Desktops end when the client disconnects or dies."
     commands.add_parser("mcp", help=about_mcp, description=about_mcp)
+    if sys.argv[1:2] == ["run-script"]:  # started by script, in the desktop
+        global in_desktop
+        in_desktop = True
+        Path("/proc/self/oom_score_adj").write_text("1000")  # when memory runs out, end the script and not the app
+        return run_script(sys.stdin.read(), int(sys.argv[2]))
     if sys.argv[1:2] == ["bridge"]:  # started by view
         return asyncio.run(bridge(sys.argv[2], sys.argv[3], int(sys.argv[4])))
     args = vars(parser.parse_args())

@@ -235,6 +235,138 @@ class Pure(unittest.TestCase):
         self.assertTrue(Path(folder, "Dockerfile").is_file(), "the error must name a folder that can be built")
 
 
+    def test_a_script_reaches_nothing_but_its_functions(self):
+        for code in ("import os", "().__class__", "'{0.__class__}'.format(1)", "str.format('{0}', 1)", "__builtins__",
+                     "(x for x in []).gi_frame", "click.__globals__", "class A: pass", "try: pass\nexcept: pass",
+                     "with a: pass", "def f(): yield 1", "def __builtins__(): pass",
+                     "match 1:\n case int(real=x): pass", "print(1"):
+            with self.assertRaisesRegex(deskbox.Problem, "Line 1.*Nothing was sent|Line 2.*Nothing was sent", msg=code):
+                deskbox.compiled(code)
+        self.assertNotIn("open", deskbox.BUILTINS)
+        self.assertNotIn("getattr", deskbox.BUILTINS)
+        deskbox.compiled("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
+
+    def said(self, code: str, controls: list[tuple[str, str]] = []) -> tuple[bool, str]:
+        """Runs a script without a desktop. Returns whether it ended well, and all that it would send back."""
+
+        class Hands(deskbox.Hands):
+            def __init__(self):
+                self._sent, self._keys = [], mock.Mock()
+                self._keys.press.side_effect = lambda keys, hold: sys.exit(f"Unknown key: {keys[0]}")
+
+            def _release(self):
+                pass
+
+        out = io.StringIO()
+        with (mock.patch.object(deskbox, "Hands", Hands), mock.patch.object(deskbox, "windows_of", return_value=[]),
+              mock.patch.object(deskbox, "look", return_value=([], None, controls, "")),
+              contextlib.redirect_stdout(out)):
+            try:
+                deskbox.run_script(code, 20)
+            except SystemExit as stopped:
+                return False, f"{stopped}{out.getvalue()}"
+        return True, out.getvalue()
+
+    def test_a_point_is_a_pair_or_a_thing_found(self):
+        self.assertEqual(deskbox.spot((3, 4.5)), (3, 4.5))
+        self.assertEqual(deskbox.spot({"text": "OK", "x": 3, "y": 4}), (3, 4))
+        self.assertRegex(self.said("click(300, 200)")[1], r"line 1, .*300 is not a point. A point is \(x, y\)")
+        text = self.said("move((5, 5))\nmove((1280, 5))")[1]
+        self.assertIn("outside the 1280x800 screen", text)
+        self.assertNotIn("Nothing was sent", text, "the first move was")
+
+    def test_a_script_always_has_a_time_limit(self):
+        for seconds in (-1, 0, deskbox.SCRIPT_SECONDS + 1):
+            with self.assertRaisesRegex(deskbox.Problem, "between 1 and 600. Nothing was sent"):
+                deskbox.script("none", "print(1)", seconds)
+
+    def test_a_script_reads_all_the_text_of_a_canvas(self):
+        drawn = "Total 4711 " + " ".join(str(n) for n in range(1000))
+        code = "text = wait_for('total', 0)['text']\nat = text.find('Total')\nprint(text[at:at + 10], text[-5:])"
+        self.assertEqual(self.said(code, [(f' canvas "{drawn}"', "@ 360 260")]), (True, 'Total 4711  999"\n'))
+
+    def test_a_long_output_keeps_both_ends(self):
+        self.assertEqual(self.said("print('first', 1, sep='-')"), (True, "first-1\n"))
+        ok, text = self.said("print('first')\nfor i in range(100000): print(i)")
+        self.assertTrue(ok)
+        self.assertTrue(text.startswith("first\n0\n1\n"))
+        self.assertTrue(text.endswith("99998\n99999\n"))
+        left_out = re.search(r"\n\((\d+) characters left out\)\n", text)
+        whole = len("first\n") + sum(len(f"{i}\n") for i in range(100_000))
+        self.assertEqual(len(text) - len(left_out[0]) + int(left_out[1]), whole)
+
+    def test_nothing_a_script_says_is_long(self):
+        for code in ("print('a' * 10 ** 7)\nassert False, 'b' * 10 ** 7", "wait_for('b' * 10 ** 7, 0)",
+                     "key('b' * 10 ** 7)", "click((1, 1), 'b' * 10 ** 7)", "{}['b' * 10 ** 7]",
+                     "assert False, '" + "b" * 10 ** 6 + "'", "a." + "b" * 10 ** 6, "\0", "(" * 10 ** 5):
+            ok, text = self.said(code)
+            self.assertFalse(ok, code[:40])
+            self.assertLessEqual(len(text), deskbox.PRINTED + 100, code[:40])  # 100 for the notes of what is left out
+        for code in ("key('b' * 10 ** 7)", "print('a' * 10 ** 7)\nassert False, 'b' * 10 ** 7"):
+            self.assertRegex(self.said(code)[1], r"^Stopped at line \d, .*[^\0]* inputs were sent")
+
+    def test_blobs_are_the_connected_areas_of_a_color(self):
+        picture = ["#.#...", "#.#..#", "###.#.", "......"]  # a U whose arms meet late, and two dots at a corner
+        hands = object.__new__(deskbox.Hands)
+        hands.grab = lambda region: b"".join(b"\0\0\xff\0" if c == "#" else bytes(4) for row in picture for c in row)
+        found = hands.blobs("#ff0000", (100, 200, 6, 4))
+        self.assertEqual(found[0], {"x": 101, "y": 201, "w": 3, "h": 3, "pixels": 7})
+        self.assertEqual(sorted((b["x"], b["y"], b["pixels"]) for b in found[1:]), [(104, 202, 1), (105, 201, 1)])
+        self.assertEqual(hands.blobs("#00ff00", (100, 200, 6, 4)), [])
+        asked = []
+        hands.grab = lambda region: asked.append(region) or bytes(region[2] * region[3] * 4)
+        hands.blobs("#ff0000", (-5, 790, 20, 20))
+        self.assertEqual(asked, [(0, 790, 15, 10)], "only the part on the screen")
+        self.assertEqual(hands.blobs("#ff0000", (1300, 5, 20, 20)), [])
+
+
+class Script(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+        cls.log = run("launch", cls.desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
+
+    def events(self, code: str, *options: str, ok: bool = True) -> tuple[str, list[str]]:
+        """What the script returned, and the events that it caused."""
+        count = len(run("exec", self.desktop, "cat", self.log).split("\n\n"))
+        text = run("script", self.desktop, *options, "--", code, ok=ok)
+        run("script", self.desktop, "sleep(0.3)")  # until xev has written them down
+        return text, run("exec", self.desktop, "cat", self.log).split("\n\n")[count - 1:]
+
+    def test_it_sees_acts_and_prints(self):
+        text, events = self.events("click(wait_for('Event Tester'))\nprint(pixel((300, 300)), len(blobs('#ffffff')))")
+        self.assertRegex(text, r"^#ffffff [1-9]")
+        self.assertEqual(sum(e.startswith("ButtonPress") for e in events), 1)
+
+    def test_a_drag_is_paced_and_ends_on_its_points(self):
+        _, events = self.events("drag([(150, 200), (450, 200), (450, 400)], 1)")
+        moves = [e for e in events if e.startswith("MotionNotify")]
+        spots = [tuple(map(int, re.search(r"root:\((\d+),(\d+)\)", e).groups())) for e in moves]
+        times = [int(re.search(r"time (\d+)", e)[1]) for e in moves]
+        self.assertIn((450, 200), spots)
+        self.assertEqual(spots[-1], (450, 400))
+        self.assertTrue(55 <= len(spots) <= 65, f"{len(spots)} moves in one second at 60 a second")
+        self.assertTrue(900 <= times[-1] - times[0] <= 1200, times[-1] - times[0])
+
+    def test_an_endless_script_ends_and_lets_go(self):
+        text, events = self.events("move((300, 300))\nkey_down('w')\nwhile True:\n  pass", "--seconds", "1", ok=False)
+        self.assertRegex(text, r"Stopped at line [34], .*still running after 1 seconds\n2 inputs were sent.*key_down w")
+        self.assertTrue([e for e in events if e.startswith("KeyRelease")], "w is still down")
+
+    def test_a_script_that_takes_all_memory_does_not_take_the_app(self):
+        text, events = self.events("move((300, 300))\nkey_down('w')\na = [0] * 10 ** 9", ok=False)
+        self.assertIn("The script was killed", text)
+        self.assertTrue([e for e in events if e.startswith("KeyRelease")], "w is still down")
+        self.assertIn("Event Tester", run("see", self.desktop))
+
+    def test_an_error_names_the_line_and_keeps_the_output(self):
+        text = run("script", self.desktop, "print('row 1')\nassert controls('nothing'), 'no such control'", ok=False)
+        self.assertIn("Stopped at line 2", text)
+        self.assertIn("no such control", text)
+        self.assertIn("row 1", text)
+
+
 class Input(unittest.TestCase):
     def setUp(self):
         self.desktop = run("up")
@@ -338,7 +470,9 @@ class Stop(unittest.TestCase):
 
     calls = {"type": {"text": "abcdefghij" * 60}, "key": {"keys": ["a"] * 200},
              "key held down": {"keys": ["a"], "hold_ms": 8000}, "scroll": {"at": [400, 400], "amount": 5000},
-             "drag": {"points": [[200, 200], [900, 600]] * 8}}
+             "drag": {"points": [[200, 200], [900, 600]] * 8},
+             "script": {"code": "key_down('w')\nwhile True:\n    click((300, 300))\n    sleep(0.05)"},
+             "script that is stuck in one step": {"code": "key_down('w')\nsum(range(10 ** 12))"}}
 
     def lets_go(self, client: Client, desktop: str, log: str, stop) -> None:
         """Within a second after the stop, the app gets no more input, and nothing is down."""
@@ -441,6 +575,17 @@ class Screen(unittest.TestCase):
         text = run("see", self.desktop)
         self.assertIn('value="current text"', text)
         self.assertIn('value="blue"', text)
+
+    def test_every_letter_of_a_text_arrives(self):
+        """Also when more letters have no key than the keyboard has spare ones, and in the texts after that."""
+        self.app("fields")
+        run("click", self.desktop, *re.search(r'"current text".* @ (\d+) (\d+)', run("see", self.desktop)).groups())
+        for text in ("Съешь же ещё этих мягких французских булок, да выпей чаю.", "Москва", "Rødgrød på Ærø, Åse!"):
+            for how in (("type", text), ("script", f"type({text!r})")):
+                with self.subTest(how[1]):
+                    run("key", self.desktop, "ctrl+a", "Delete")
+                    run(how[0], self.desktop, how[1])
+                    self.assertIn(f'value="{text}"', run("see", self.desktop, "--wait", text[-6:]))
 
     def test_a_covered_or_minimised_window_offers_no_points_to_click(self):
         window = self.app("fields")
@@ -587,7 +732,8 @@ class Lifetime(unittest.TestCase):
     def test_a_desktop_of_another_version_gets_no_input(self):
         """As one that was running while deskbox was updated."""
         calls = (("click", "300", "300"), ("move", "310", "310"), ("scroll", "300", "300"), ("type", "a"), ("key", "a"),
-                 ("drag", "200", "200", "400", "400"))
+                 ("drag", "200", "200", "400", "400"), ("drag", "200", "200", "400", "400", "300", "200"),
+                 ("script", "key('a')"))
         for name, lines in (("0.0.1", ["ENV DESKBOX_VERSION=0.0.1", "LABEL deskbox.version=0.0.1"]),
                             ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/lifeline"])):
             image, desktop = self.own_image(*lines), f"old{os.urandom(3).hex()}"
@@ -659,7 +805,7 @@ class Mcp(unittest.TestCase):
                 "launch": {"command": ["xev"]}, "see": {}, "click": {"at": [5, 5]}, "type": {"text": "a"},
                 "key": {"keys": ["b"]}, "scroll": {"at": [5, 5]}, "move": {"at": [5, 5]},
                 "drag": {"points": [[5, 5], [50, 5]]}, "exec": {"command": ["id"]},
-                "record": {}, "view": {}}
+                "record": {}, "view": {}, "script": {"code": "print(1)"}}
             sent = [client.start(name, desktop=desktop, **arguments) for name, arguments in calls.items()]
             for name, number in zip(calls, sent):  # all were sent before the first reply was read
                 reply = client.reply()
@@ -741,6 +887,22 @@ class Mcp(unittest.TestCase):
         self.assertTrue(reply["isError"])
         self.assertRegex(reply["content"][0]["text"], f"You have 2 desktops: {first}, {second}. Say which")
         self.assertEqual(client.text("exec", desktop=second, command=["echo", "here"]), "here")
+
+    def test_a_script_shows_what_changed_since_the_last_look(self):
+        client = self.client
+        desktop = client.text("up", mount=[str(FIXTURES)])
+        client.text("launch", desktop=desktop, command=["python3", f"{FIXTURES}/gtk_app.py", "many", "3"])
+        self.assertEqual(len(client.call("see", desktop=desktop)["content"]), 2)
+        code = "move(controls('button 1')[0])\nsleep(1)\nprint('over the button')"  # its color fades in
+        words, *pictures = client.call("script", desktop=desktop, code=code)["content"]
+        self.assertRegex(words["text"], r"^over the button\nOnly what changed since your last see, 1 picture: ")
+        self.assertEqual(len(pictures), 1)
+        self.assertIn("No screenshot", client.text("see", desktop=desktop))
+        code = "move((5, 5))\nsleep(1)\nassert False"
+        words, *pictures = client.call("script", desktop=desktop, code=code)["content"]
+        self.assertRegex(words["text"], r"^Stopped at line 3(?s:.*)\nOnly what changed since your last see, 1 pic")
+        self.assertEqual(len(pictures), 1)
+        client.text("down", desktop=desktop)
 
     def test_no_line_or_call_ends_the_server(self):
         client = self.client

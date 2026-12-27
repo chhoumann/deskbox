@@ -3,11 +3,11 @@
 import ctypes
 import sys
 
-ALL_PLANES, Z_PIXMAP = ctypes.c_ulong(0xFFFFFFFF), 2
+COLORS, Z_PIXMAP = ctypes.c_ulong(0xFFFFFF), 2
 
 
 class Image(ctypes.Structure):  # the start of an XImage
-    _fields_ = [(name, ctypes.c_int) for name in ("width", "height", "offset", "format")] + [("data", ctypes.c_void_p)]
+    _fields_ = [("before", ctypes.c_int * 4), ("data", ctypes.c_void_p)]
 
 
 x11 = ctypes.CDLL("libX11.so.6")
@@ -16,9 +16,18 @@ x11.XDefaultRootWindow.restype = ctypes.c_ulong
 x11.XGetImage.restype = ctypes.POINTER(Image)
 display = ctypes.c_void_p(x11.XOpenDisplay(None))
 root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
-size = x11.XDisplayWidth(display, 0), x11.XDisplayHeight(display, 0)
-image = x11.XGetImage(display, root, 0, 0, *size, ALL_PLANES, Z_PIXMAP).contents
-pixels = ctypes.string_at(image.data, size[0] * size[1] * 4)  # blue, green, red and a byte that means nothing
-screen = bytearray(size[0] * size[1] * 3)
-screen[0::3], screen[1::3], screen[2::3] = pixels[2::4], pixels[1::4], pixels[0::4]
-sys.stdout.buffer.write(screen)
+
+
+def area(x: int, y: int, width: int, height: int) -> bytes:
+    """Part of the screen: for each pixel blue, green, red and a zero."""
+    image = x11.XGetImage(display, root, x, y, width, height, COLORS, Z_PIXMAP)
+    pixels = ctypes.string_at(image.contents.data, width * height * 4)
+    x11.XDestroyImage(image)
+    return pixels
+
+
+if __name__ == "__main__":
+    pixels = area(0, 0, x11.XDisplayWidth(display, 0), x11.XDisplayHeight(display, 0))
+    screen = bytearray(len(pixels) // 4 * 3)
+    screen[0::3], screen[1::3], screen[2::3] = pixels[2::4], pixels[1::4], pixels[0::4]
+    sys.stdout.buffer.write(screen)
