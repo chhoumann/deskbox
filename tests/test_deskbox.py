@@ -138,6 +138,135 @@ class Pure(unittest.TestCase):
         self.assertEqual(deskbox.rows(state, [])[1:],
                          [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
 
+    def answer(self, title, bounds, *rows, **more):
+        """Rows are (indent, index or None, role, label, frame, index of the parent), as the driver reports them."""
+        listed = [{"element_index": index, "role": role, "frame": dict(zip("xywh", frame)), "parent_index": parent}
+                  for _, index, role, _, frame, parent in rows]
+        return {"window_title": title, "window_bounds": dict(zip(("x", "y", "width", "height"), bounds)),
+                "tree_markdown": "\n".join(f'{" " * indent}- {role} = "{label}"' if index is None else
+                                           f'{" " * indent}- [{index}] {role} "{label}"'
+                                           for indent, index, role, label, _, _ in rows),
+                "elements": [e for e in listed if e["element_index"] is not None],
+                "observations": [e for e in listed if e["element_index"] is None], **more}
+
+    def seen(self, window, *popups):
+        """The rows of a window with these answers for its popups, and the popups that were read."""
+        window["popups"] = [{"window_id": i, "bounds": popup["window_bounds"]} for i, popup in enumerate(popups)]
+        read = mock.Mock(side_effect=lambda window_id: {**popups[window_id], "popup": True})
+        states, boxes = deskbox.with_popups(window, read)
+        return ([(text.strip(), place) for state in states for text, place in deskbox.rows(state, [], boxes)],
+                [call.kwargs["window_id"] for call in read.call_args_list])
+
+    def test_a_row_indented_below_a_menu_is_not_its_entry(self):
+        """LibreOffice Writer. The driver leaves out the containers between the menu bar and the document."""
+        window = self.answer("Untitled 1", (0, 19, 1280, 781),
+                             (0, None, "frame", "Untitled 1", (0, 0, 1280, 800), None),
+                             (10, 24, "menu", "Help", (518, 19, 37, 19), None),
+                             (12, None, "document text", "Untitled 1", (0, 148, 1207, 628), None))
+        context = self.answer("LibreOffice 24.2", (450, 301, 210, 211),
+                              (4, 0, "menu item", "Paste", (450, 305, 210, 25), None))
+        found, _ = self.seen(window, context)
+        self.assertIn(('menu item "Paste"', "@ 555 317"), found, "the context menu must be listed")
+        self.assertIn(('document text = "Untitled 1"', "(covered by a popup)"), found)
+
+    def test_a_dropdown_that_the_window_lists_stays_clickable(self):
+        """Font Color in LibreOffice Writer. The driver answers for the popup with a window of its own."""
+        panel = ((16, None, "panel", "Font Color", (859, 139, 206, 330), None),
+                 (30, 102, "push button", "Automatic", (863, 143, 194, 34), None),
+                 (34, 116, "list item", "Yellow", (864, 229, 16, 16), 103))
+        window = self.answer("Untitled 1", (0, 19, 1280, 781),
+                             (0, None, "frame", "Untitled 1", (0, 0, 1280, 800), None), *panel)
+        popup = self.answer("Font Color", (857, 119, 206, 330),
+                            (0, None, "window", "Font Color", (857, 119, 206, 330), None), *panel)
+        found, _ = self.seen(window, popup)
+        self.assertEqual(found[2:], [('push button "Automatic"', "@ 960 160"), ('list item "Yellow"', "@ 872 237")])
+
+    def test_the_open_list_of_a_combo_box_is_listed_once_and_covers_the_text_of_the_next(self):
+        """GTK 3 has menu items or table cells, which the popup lists too. Qt has list items."""
+        for role in ("menu item", "table cell", "list item"):
+            window = self.answer("Alpha", (101, 170, 300, 250), (0, None, "frame", "Alpha", (100, 150, 302, 275), None),
+                                 (4, 0, "combo box", "red", (101, 170, 300, 34), None),
+                                 (8, 1, role, "red", (101, 175, 300, 29), 0),
+                                 (8, 2, role, "green", (101, 204, 300, 29), 0),
+                                 (4, 4, "combo box", "one", (101, 204, 300, 34), None),
+                                 (6, 5, "text", "one", (101, 204, 264, 34), 4))
+            popup = self.answer("gtk3.py", (101, 171, 300, 95), (4, 0, role, "red", (101, 175, 300, 29), None),
+                                (4, 1, role, "green", (101, 204, 300, 29), None))
+            found, read = self.seen(window, popup)
+            covered = "(covered by a popup)"
+            self.assertEqual(found, [
+                ('frame = "Alpha"', "@ 251 287"), ('combo box "red" (no value reported)', covered),
+                (f'{role} "red"', "@ 251 189"), (f'{role} "green"', "@ 251 218"),
+                ('combo box "one" (no value reported)', covered), ('text "one" (no value reported)', covered)])
+            self.assertEqual(read, [], "the window has the entries already")
+
+    def test_an_entry_in_a_panel_of_its_menu_can_be_clicked(self):
+        """Chromium, with the open list of a <select> that has an <optgroup>."""
+        window = self.answer("groups", (10, 10, 1050, 780), (0, 0, "frame", "groups", (10, 10, 1050, 780), None),
+                             (16, 46, "combo box", "", (22, 219, 70, 19), 0),
+                             (18, 47, "menu", "", (22, 219, 70, 10), 46),
+                             (20, 48, "menu item", "plain", (23, 239, 57, 24), 47),
+                             (20, 49, "panel", "Fruit", (22, 219, 70, 10), 47),
+                             (22, 51, "menu item", "pear", (23, 307, 57, 24), 49))
+        found, _ = self.seen(window, self.answer("", (22, 238, 70, 140)))
+        self.assertIn(('menu item "plain"', "@ 51 251"), found)
+        self.assertIn(('menu item "pear"', "@ 51 319"), found, "the entry in the group must be offered")
+
+    def test_a_menu_of_the_menu_bar_covers_what_is_under_it(self):
+        for role in ("menu", "menu item"):  # GTK and Qt
+            window = self.answer("win", (440, 257, 400, 300), (0, None, "frame", "win", (440, 257, 400, 300), None),
+                                 (2, 0, "push button", "Under", (449, 288, 67, 25), None),
+                                 (4, 10, role, "File", (446, 257, 30, 22), None),
+                                 (8, 11, "menu item", "Bar one", (446, 279, 134, 25), 10),
+                                 (8, 12, role, "Bar more", (446, 304, 134, 25), 10))  # opens a submenu
+            found, _ = self.seen(window, self.answer("app", (446, 279, 134, 50)))
+            self.assertEqual(found[1:], [('push button "Under"', "(covered by a popup)"),
+                                         (f'{role} "File"', "@ 461 268"), ('menu item "Bar one"', "@ 513 291"),
+                                         (f'{role} "Bar more"', "@ 513 316")])
+
+    def test_a_popup_without_entries_adds_and_covers_nothing(self):
+        rows = ((0, None, "frame", "App", (0, 0, 800, 600), None),
+                (2, 0, "push button", "Save", (100, 100, 80, 30), None))
+        window = self.answer("App", (0, 0, 800, 600), *rows)
+        points = [('frame = "App"', "@ 400 300"), ('push button "Save"', "@ 140 115")]
+        tooltip = self.answer("app", (90, 90, 100, 50), *rows)  # the driver answers with the window again
+        self.assertEqual(self.seen(window, tooltip), (points, [0]))
+        outside = [self.answer("app", (x, y, 10, 10)) for x, y in ((-100, 5), (5, -100), (1280, 5), (5, 800))]
+        self.assertEqual(self.seen(window, *outside), (points, []))
+
+    def test_a_popup_that_closes_while_it_is_read_adds_nothing(self):
+        window = self.answer("App", (0, 0, 800, 600), (0, None, "frame", "App", (0, 0, 800, 600), None))
+        window["popups"] = [{"window_id": 1, "bounds": {"x": 90, "y": 90, "width": 100, "height": 50}}]
+        for read in (mock.Mock(return_value={"popup": True, "elements": [], "tree_markdown": ""}),
+                     mock.Mock(side_effect=deskbox.Problem("Window target pid 1, window_id 1 is stale"))):
+            self.assertEqual(deskbox.with_popups(window, read), ([window], []))
+            read.assert_called_once_with(window_id=1)
+
+    def test_an_open_menu_belongs_to_the_front_window_of_its_app(self):
+        def window(number, title, x, on_screen=True, pid=7):
+            return {"window_id": number, "title": title, "x": x, "y": 170, "width": 300, "height": 250, "pid": pid,
+                    "is_on_screen": on_screen, "z_index": -number}
+
+        windows = [window(0, "Another app", 801, pid=8), window(1, "Alpha", 101), window(2, "Beta", 501),
+                   window(3, "Hidden", 501, False)]
+        box = (202, 401, 157, 83)
+        menu = self.answer("app", box, (4, 0, "menu item", "Copy", (202, 405, 157, 25), None), popup=True)
+
+        def cua(desktop, tool, window_id, **_):
+            read.append(window_id)
+            if window_id == 9:
+                return menu
+            title, x = windows[window_id]["title"], windows[window_id]["x"]
+            return self.answer(title, (x, 170, 300, 250), (0, None, "frame", title, (x, 150, 300, 275), None),
+                               popups=[{"window_id": 9, "bounds": menu["window_bounds"]}])
+
+        with mock.patch.object(deskbox, "cua", cua), mock.patch.object(deskbox, "windows_of", lambda desktop: windows):
+            for number, expected in ((1, [1, 9]), (2, [2]), (3, [3])):
+                read = []
+                texts = [text.strip() for text, _ in deskbox.look("d", number)[2]]
+                self.assertEqual('menu item "Copy"' in texts, number == 1, f"{windows[number]['title']}: {texts}")
+                self.assertEqual(read, expected)
+
     def screen(self, *points):
         pixels = bytearray(1280 * 800 * 3)
         for x, y in points:
@@ -569,6 +698,46 @@ class Screen(unittest.TestCase):
         self.app("dialog")
         text = run("see", self.desktop)
         self.assertRegex(text, r'push button "Yes"  @ \d+ \d+')
+
+    def test_open_menus_show_their_entries(self):
+        self.app("menu")
+
+        def point(text: str, label: str) -> tuple[str, ...]:
+            places = re.findall(rf'"{label}".*  @ (\d+) (\d+)$', text, re.M)
+            self.assertEqual(len(places), 1, f"{label!r} must be listed once with its point:\n{text}")
+            return places[0]
+
+        def opened(button: str) -> str:
+            x, y = point(run("see", self.desktop), button)  # the menu opens to the right of the pointer
+            run("click", self.desktop, str(int(x) - 20), y, "--button", "right")
+            return run("see", self.desktop, "--wait-seconds", "1")
+
+        text = opened("button 1")
+        for label in ("Copy", "More", "Rename"):
+            point(text, label)
+        self.assertRegex(text, r'"button 2"  \(covered by a popup\)')
+        point(text, "button 7")
+        self.assertNotIn("Deep", text, "its submenu is closed")
+        run("click", self.desktop, *point(run("see", self.desktop, "--find", "rename"), "Rename"))
+        text = run("see", self.desktop, "--wait", "chose Rename")
+        self.assertNotRegex(text, r'"Copy"|"Rename"|covered')
+        point(text, "button 2")
+
+        run("move", self.desktop, *point(opened("button 1"), "More"))
+        run("click", self.desktop, *point(run("see", self.desktop, "--wait", "Deep"), "Deep"))
+        run("see", self.desktop, "--wait", "chose Deep")
+
+        run("click", self.desktop, *point(run("see", self.desktop), "Bar"))
+        run("click", self.desktop, *point(run("see", self.desktop, "--wait", "Bar entry"), "Bar entry"))
+        run("see", self.desktop, "--wait", "chose Bar entry")
+
+    def test_the_context_menu_of_an_editable_combo_box_shows_its_entries(self):
+        self.app("menu")
+        x, y = map(int, re.search(r' text "one".*@ (\d+) (\d+)', run("see", self.desktop)).groups())
+        run("click", self.desktop, str(x - 30), str(y - 8), "--button", "right")  # so that the menu covers the text
+        text = run("see", self.desktop, "--wait-seconds", "1")
+        self.assertRegex(text, r'"Select All"  @ \d+ \d+', "the menu must be listed")
+        self.assertRegex(text, r' text "one".*\(covered by a popup\)')
 
     def test_values_of_fields(self):
         self.app("fields")
