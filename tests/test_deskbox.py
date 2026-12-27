@@ -182,8 +182,8 @@ class Pure(unittest.TestCase):
         self.assertEqual(found[2:], [('push button "Automatic"', "@ 960 160"), ('list item "Yellow"', "@ 872 237")])
 
     def test_the_open_list_of_a_combo_box_is_listed_once_and_covers_the_text_of_the_next(self):
-        """GTK 3, where the window and the popup both list the entries, as menu items or as table cells."""
-        for role in ("menu item", "table cell"):
+        """GTK 3 has menu items or table cells, which the popup lists too. Qt has list items."""
+        for role in ("menu item", "table cell", "list item"):
             window = self.answer("Alpha", (101, 170, 300, 250), (0, None, "frame", "Alpha", (100, 150, 302, 275), None),
                                  (4, 0, "combo box", "red", (101, 170, 300, 34), None),
                                  (8, 1, role, "red", (101, 175, 300, 29), 0),
@@ -200,15 +200,29 @@ class Pure(unittest.TestCase):
                 ('combo box "one" (no value reported)', covered), ('text "one" (no value reported)', covered)])
             self.assertEqual(read, [], "the window has the entries already")
 
+    def test_an_entry_in_a_panel_of_its_menu_can_be_clicked(self):
+        """Chromium, with the open list of a <select> that has an <optgroup>."""
+        window = self.answer("groups", (10, 10, 1050, 780), (0, 0, "frame", "groups", (10, 10, 1050, 780), None),
+                             (16, 46, "combo box", "", (22, 219, 70, 19), 0),
+                             (18, 47, "menu", "", (22, 219, 70, 10), 46),
+                             (20, 48, "menu item", "plain", (23, 239, 57, 24), 47),
+                             (20, 49, "panel", "Fruit", (22, 219, 70, 10), 47),
+                             (22, 51, "menu item", "pear", (23, 307, 57, 24), 49))
+        found, _ = self.seen(window, self.answer("", (22, 238, 70, 140)))
+        self.assertIn(('menu item "plain"', "@ 51 251"), found)
+        self.assertIn(('menu item "pear"', "@ 51 319"), found, "the entry in the group must be offered")
+
     def test_a_menu_of_the_menu_bar_covers_what_is_under_it(self):
         for role in ("menu", "menu item"):  # GTK and Qt
             window = self.answer("win", (440, 257, 400, 300), (0, None, "frame", "win", (440, 257, 400, 300), None),
                                  (2, 0, "push button", "Under", (449, 288, 67, 25), None),
                                  (4, 10, role, "File", (446, 257, 30, 22), None),
-                                 (8, 11, "menu item", "Bar one", (446, 279, 134, 25), 10))
+                                 (8, 11, "menu item", "Bar one", (446, 279, 134, 25), 10),
+                                 (8, 12, role, "Bar more", (446, 304, 134, 25), 10))  # opens a submenu
             found, _ = self.seen(window, self.answer("app", (446, 279, 134, 50)))
             self.assertEqual(found[1:], [('push button "Under"', "(covered by a popup)"),
-                                         (f'{role} "File"', "@ 461 268"), ('menu item "Bar one"', "@ 513 291")])
+                                         (f'{role} "File"', "@ 461 268"), ('menu item "Bar one"', "@ 513 291"),
+                                         (f'{role} "Bar more"', "@ 513 316")])
 
     def test_a_popup_without_entries_adds_and_covers_nothing(self):
         rows = ((0, None, "frame", "App", (0, 0, 800, 600), None),
@@ -229,11 +243,12 @@ class Pure(unittest.TestCase):
             read.assert_called_once_with(window_id=1)
 
     def test_an_open_menu_belongs_to_the_front_window_of_its_app(self):
-        def window(number, title, x, on_screen=True):
-            return {"window_id": number, "title": title, "x": x, "y": 170, "width": 300, "height": 250, "pid": 7,
+        def window(number, title, x, on_screen=True, pid=7):
+            return {"window_id": number, "title": title, "x": x, "y": 170, "width": 300, "height": 250, "pid": pid,
                     "is_on_screen": on_screen, "z_index": -number}
 
-        windows = [window(1, "Alpha", 101), window(2, "Beta", 501), window(3, "Hidden", 501, False)]
+        windows = [window(0, "Another app", 801, pid=8), window(1, "Alpha", 101), window(2, "Beta", 501),
+                   window(3, "Hidden", 501, False)]
         box = (202, 401, 157, 83)
         menu = self.answer("app", box, (4, 0, "menu item", "Copy", (202, 405, 157, 25), None), popup=True)
 
@@ -241,7 +256,7 @@ class Pure(unittest.TestCase):
             read.append(window_id)
             if window_id == 9:
                 return menu
-            title, x = windows[window_id - 1]["title"], windows[window_id - 1]["x"]
+            title, x = windows[window_id]["title"], windows[window_id]["x"]
             return self.answer(title, (x, 170, 300, 250), (0, None, "frame", title, (x, 150, 300, 275), None),
                                popups=[{"window_id": 9, "bounds": menu["window_bounds"]}])
 
@@ -249,7 +264,7 @@ class Pure(unittest.TestCase):
             for number, expected in ((1, [1, 9]), (2, [2]), (3, [3])):
                 read = []
                 texts = [text.strip() for text, _ in deskbox.look("d", number)[2]]
-                self.assertEqual('menu item "Copy"' in texts, number == 1, f"{windows[number - 1]['title']}: {texts}")
+                self.assertEqual('menu item "Copy"' in texts, number == 1, f"{windows[number]['title']}: {texts}")
                 self.assertEqual(read, expected)
 
     def screen(self, *points):

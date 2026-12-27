@@ -410,11 +410,11 @@ def tree(state: dict[str, Any]) -> list[Control]:
         own = [] if starts else [parsed]
 
     def is_entry(index: str) -> bool:  # not by the indent: the driver leaves out containers without a name
-        element = elements.get(index, {})
-        parent = elements.get(str(element.get("parent_index")), {})
-        if parent.get("role") not in ("menu", "menu item", "combo box"):  # Qt menu bars have menu items only
-            return False
-        return bool(re.search("menu|item|cell", element["role"]))  # not the text of an editable combo box
+        element = above = elements.get(index, {})
+        while above := elements.get(str(above.get("parent_index")), {}):  # Chromium groups entries in panels
+            if above["role"] in ("menu", "menu item", "combo box"):  # Qt menu bars have menu items only
+                return bool(re.search("menu|item|cell", element["role"]))  # not the text of an editable combo box
+        return False
 
     out: list[Control] = []
     for indent, index, text, frame in (row for block in own for row in block):
@@ -455,8 +455,11 @@ def with_popups(state: dict[str, Any], read: Callable[..., dict[str, Any]]
     def has_entries(box: dict[str, Any]) -> bool:
         return any(entry and center and within(box, *center) for part in states for *_, center, entry in tree(part))
 
-    popups = {p["window_id"]: box for p in state.get("popups", []) if -(box := p["bounds"])["width"] < box["x"] < WIDTH
-              and -box["height"] < box["y"] < HEIGHT}  # some wait outside the screen
+    def in_view(box: dict[str, Any]) -> bool:  # apps keep some popups outside the screen
+        right, bottom = box["x"] + box["width"], box["y"] + box["height"]
+        return bool(box["x"] < WIDTH and box["y"] < HEIGHT and right > 0 and bottom > 0)
+
+    popups = {p["window_id"]: p["bounds"] for p in state.get("popups", []) if in_view(p["bounds"])}
     for popup, box in popups.items():
         if not has_entries(box):  # the window itself lists the menus of its menu bar, and a menu its submenus
             with contextlib.suppress(Problem):  # it has closed meanwhile
