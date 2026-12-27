@@ -159,6 +159,10 @@ class Pure(unittest.TestCase):
         named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
         self.assertEqual(set(named), {deskbox.VERSION})
 
+    def test_the_image_names_this_version(self):
+        dockerfile = (CLI.resolve().parent / "image/Dockerfile").read_text()
+        self.assertEqual(re.findall(r"^ENV DESKBOX_VERSION=(.*)$", dockerfile, re.M), [deskbox.VERSION])
+
     def resolve_image(self, *present: str, online: bool = False) -> tuple[str, list[str]]:
         """The image that up uses when Docker has these, and what it pulled."""
         pulled = []
@@ -215,6 +219,12 @@ class Input(unittest.TestCase):
         run("scroll", self.desktop, "5", "5")
         self.assertIn("IsViewable", run("exec", self.desktop, "xwininfo", "-name", "Event Tester"))
 
+    def test_the_wheel_turns_as_many_steps_as_the_reply_says(self):
+        log = run("launch", self.desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
+        self.assertIn("Sent 120 wheel steps", run("scroll", self.desktop, "300", "300", "--amount", "120"))
+        time.sleep(0.5)
+        self.assertEqual(sum("button 5" in event for event in self.events(log, "ButtonPress")), 120)
+
     def test_a_held_key_is_pressed_and_released_that_far_apart(self):
         log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
         run("key", self.desktop, "w", "--hold-ms", "1000")
@@ -258,6 +268,68 @@ class Input(unittest.TestCase):
         deskbox.LAUNCH_SECONDS = 4
         text = deskbox.launch(self.desktop, ["setsid", "-w", "xev"])
         self.assertRegex(text, r"still running and opened no window of its own[^\0]*New windows:\n\d+ 'Event Tester'")
+
+
+class Stop(unittest.TestCase):
+    """A person stops the agent while a call still sends input."""
+
+    calls = {"type": {"text": "abcdefghij" * 60}, "key": {"keys": ["a"] * 200},
+             "key held down": {"keys": ["a"], "hold_ms": 8000}, "scroll": {"x": 400, "y": 400, "amount": 5000}}
+
+    def lets_go(self, client: Client, desktop: str, log: str, stop) -> None:
+        """Within a second after the stop, the app gets no more input, and nothing is down."""
+
+        def events() -> dict[str, int]:
+            seen = run("exec", desktop, "cat", log)
+            return {kind: seen.count(f"\n{kind} event") for kind in
+                    ("KeyPress", "KeyRelease", "ButtonPress", "ButtonRelease", "MotionNotify")}
+
+        for name, arguments in self.calls.items():
+            with self.subTest(name):
+                run("click", desktop, "400", "400")
+                before = events()
+                client.start(name.split()[0], desktop=desktop, **arguments)
+                while events() == before:
+                    pass
+                client = stop(client)
+                time.sleep(1)
+                after = events()
+                time.sleep(1)
+                self.assertEqual(events(), after, "input goes on")
+                self.assertEqual(after["KeyPress"], after["KeyRelease"], "a key is still down")
+                self.assertEqual(after["ButtonPress"], after["ButtonRelease"], "a button is still down")
+
+    def launch(self, desktop: str) -> str:
+        return run("launch", desktop, "xev", "-geometry", "900x600+100+100").split("App output: ")[1].split()[0]
+
+    def client(self) -> Client:
+        client = Client()
+        self.addCleanup(client.close)
+        return client
+
+    def test_a_cancelled_call_sends_nothing_more(self):
+        client = self.client()
+        desktop = client.text("up")
+        log = self.launch(desktop)
+
+        def cancel(client: Client) -> Client:
+            client.line(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                    "params": {"requestId": client.id}}).encode())
+            return client
+
+        self.lets_go(client, desktop, log, cancel)
+        client.text("type", desktop=desktop, text="z")
+        self.assertIn("(keysym 0x7a, z)", run("exec", desktop, "tail", "-n", "30", log), "typing works afterwards")
+
+    def test_a_call_ends_with_the_process_that_made_it(self):
+        desktop = run("up")
+        self.addCleanup(run, "down", desktop)
+
+        def kill(client: Client) -> Client:
+            client.process.kill()
+            return self.client()
+
+        self.lets_go(self.client(), desktop, self.launch(desktop), kill)
 
 
 class Screen(unittest.TestCase):
@@ -417,6 +489,45 @@ class Lifetime(unittest.TestCase):
             self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
             shipped = {path.name for path in Path(folder).glob("lib/python*/site-packages/deskbox/image/*")}
         self.assertEqual(shipped, set(os.listdir(CLI.resolve().parent / "image")))
+
+    def own_image(self, *lines: str) -> str:
+        """An image that a user built from the one of this version."""
+        name = f"deskbox-test:{os.urandom(4).hex()}"
+        recipe = "\n".join([f"FROM {deskbox.default_image()}", *lines])
+        subprocess.run(["docker", "build", "-q", "-t", name, "-"], input=recipe.encode(), check=True,
+                       capture_output=True)
+        self.addCleanup(subprocess.run, ["docker", "rmi", name], capture_output=True)
+        return name
+
+    def test_an_image_of_another_version_is_refused(self):
+        for label, version in (("0.0.1", "0.0.1"), ('""', "before 0.2.1")):
+            image = self.own_image(f"LABEL deskbox.version={label}")
+            self.assertIn(f"was built from deskbox {version}, and this is {deskbox.VERSION}. Build it again FROM",
+                          run("up", "--image", image, ok=False))
+
+    def test_a_desktop_of_another_version_gets_no_input(self):
+        """As one that was running while deskbox was updated."""
+        calls = (("click", "300", "300"), ("move", "310", "310"), ("scroll", "300", "300"), ("type", "a"), ("key", "a"),
+                 ("drag", "200", "200", "400", "400"))
+        for name, lines in (("0.0.1", ["ENV DESKBOX_VERSION=0.0.1", "LABEL deskbox.version=0.0.1"]),
+                            ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/lifeline"])):
+            image, desktop = self.own_image(*lines), f"old{os.urandom(3).hex()}"
+            subprocess.run(["docker", "run", "--rm", "-d", "--init", "--name", f"deskbox-{desktop}", "--label",
+                            "deskbox", "--network", "none", image, "lease", "120"], check=True, capture_output=True)
+            self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+            while "ready" not in run("exec", desktop, "ls", "/tmp"):
+                pass
+            log = run("launch", desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
+            for tool, *arguments in calls:
+                with self.subTest(f"{tool} in {name}"):
+                    self.assertIn(f"Desktop {desktop} runs deskbox {name}, and this is {deskbox.VERSION}. Start a new",
+                                  run(tool, desktop, *arguments, ok=False))
+            self.assertNotRegex(run("exec", desktop, "cat", log), "KeyPress|ButtonPress|MotionNotify")
+
+    def test_an_image_built_from_this_version_works(self):
+        desktop = run("up", "--image", self.own_image("RUN touch /extra"))
+        self.addCleanup(run, "down", desktop)
+        self.assertIn("Sent left click", run("click", desktop, "5", "5"))
 
     def test_starts_for_any_host_user(self):
         output = subprocess.run(
