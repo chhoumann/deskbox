@@ -18,6 +18,17 @@ jobs:
           persist-credentials: false
       - run: pipx run ruff==0.17.8 check
       - run: pipx run mypy==2.5.0
+      # Downloading, installing and compressing the packages takes about two minutes. A pull request can read what main
+      # saved, and saves only for itself. The release builds without a cache.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/image-cache
+          key: image-${{ hashFiles('src/deskbox/image/Dockerfile') }}
+          restore-keys: image-
       - name: Build the image
-        run: docker build --tag "deskbox:$(./deskbox --version)" src/deskbox/image
-      - run: python3 -m unittest -v tests/test_deskbox.py
+        run: |
+          docker build --tag "deskbox:$(./deskbox --version)" --cache-from type=local,src=/tmp/image-cache \
+            --cache-to type=local,dest=/tmp/new-cache src/deskbox/image
+          rm -rf /tmp/image-cache
+          mv /tmp/new-cache /tmp/image-cache # without the layers of older images
+      - run: python3 -m tests.side_by_side

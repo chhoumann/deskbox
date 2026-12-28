@@ -1,7 +1,8 @@
 """Runs against real desktops, and removes only those it started. Needs Docker and the image.
 
-    python3 -m unittest -v tests/test_deskbox.py          one class after the other, about two minutes
-    python3 -m unittest -v tests.test_deskbox.Screen       one class; they can run side by side
+    python3 -m tests.side_by_side                          the classes side by side, about two minutes
+    python3 -m unittest -v tests/test_deskbox.py           one class after the other, about four minutes
+    python3 -m unittest -v tests.test_deskbox.Screen       one class
 """
 
 import base64

@@ -247,10 +247,10 @@ Issues and pull requests are welcome. Please open an issue before a large change
 git clone https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 uvx ruff check && uvx mypy
-python3 -m unittest -v tests/test_deskbox.py    # about two minutes, with real desktops
+python3 -m tests.side_by_side    # about two minutes, with real desktops
 ```
 
-`./deskbox` runs the checkout. The tests remove only the desktops they start, and their classes can run side by side. A change to the image needs a new build under the same tag.
+`./deskbox` runs the checkout. The tests remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to the image needs a new build under the same tag.
 
 To update the software in the image, change its pinned lines in [the Dockerfile](src/deskbox/image/Dockerfile) and the [third-party notices](src/deskbox/image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.
 
