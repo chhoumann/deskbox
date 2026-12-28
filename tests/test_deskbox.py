@@ -406,7 +406,7 @@ class Pure(unittest.TestCase):
                 ("one without a name, whose rows follow those of another", ("app.py", "Doc"), (front, near),
                  [["Doc", (320, 220, 502, 325), False], ["", (300, 200, 502, 325), True]], [doc, *button]),
                 ("a busy app gave toplevels no answer", ("app.py", "app.py"), (front, near), [], button),
-                ("the same over one with a title", ("app.py", "Doc"), (near, near), [], [doc, *button]),
+                ("the same next to one with a title", ("app.py", "Doc"), (front, near), [], [doc, *button]),
                 ("the app calls it like the other one", ("Two", "Doc"), (near, near),
                  [["Doc", doc[4], False]], [doc, *button])):
             with self.subTest(name):
@@ -426,8 +426,9 @@ class Pure(unittest.TestCase):
 
         self.assertEqual(self.listed_for_each(windows, [], answer)[0], ["Second"])
         windows = [("Doc", 640, 440, 1000, 600), ("Doc", 100, 100, 1000, 600)]  # and here both are nowhere
-        self.assertEqual(self.listed_for_each(windows, [], lambda _: self.both("Doc", "Doc", frame=frames[0]))[0],
-                         ["First", "Second"])
+        described = [["Doc", frames[0], False], ["Doc", frames[0], True]]
+        rows = self.both("Doc", "Doc", frame=frames[0])
+        self.assertEqual(self.listed_for_each(windows, described, lambda _: rows)[0], ["First", "Second"])
 
     def test_a_popup_without_a_tree_does_not_list_the_window_below_it(self):
         window = self.answer("app.py", (0, 0, 800, 600), (4, 0, "push button", "Save", (100, 100, 80, 30), None))

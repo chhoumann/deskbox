@@ -603,6 +603,8 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
                                          str(chosen["pid"])).decode().splitlines()
             state["keyboard"] = int(keyboard.split()[-1], 0)  # 0x0 for none
             state["described"] = [(clean(name), frame, active) for name, frame, active in json.loads(described)]
+            if not state["described"]:  # the app is busy, and without its answer nothing is evidence
+                state["others"] = []
         above = [w for w in windows[:windows.index(chosen)] if w["is_on_screen"]]
         if not chosen["is_on_screen"]:
             found = [(text, "") for text, _ in rows(state, [])]
