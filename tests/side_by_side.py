@@ -1,8 +1,9 @@
-"""Runs the classes of test_deskbox.py side by side, each in a process of its own. Needs Docker and the image.
+"""Runs the classes of test_deskbox.py side by side, one for each CPU. Needs Docker and the image.
 
     python3 -m tests.side_by_side
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -26,8 +27,10 @@ def run(name: str) -> tuple[bool, int]:
 
 def main() -> None:
     suite = unittest.defaultTestLoader.loadTestsFromName(MODULE)
-    names = [type(test).__name__ for part in suite for test in list(part)[:1]]
-    with ThreadPoolExecutor(len(names)) as pool:
+    # The largest first, because the longest class decides when the run ends.
+    classes = sorted((part for part in suite if part.countTestCases()), key=lambda part: -part.countTestCases())
+    names = [type(next(iter(part))).__name__ for part in classes]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
         results = dict(zip(names, pool.map(run, names)))
     ran, expected = sum(count for _, count in results.values()), suite.countTestCases()
     failed = [name for name, (passed, _) in results.items() if not passed]
