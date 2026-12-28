@@ -315,6 +315,67 @@ class Pure(unittest.TestCase):
                 self.assertEqual('menu item "Copy"' in texts, number == 1, f"{windows[number]['title']}: {texts}")
                 self.assertEqual(read, expected)
 
+    def listed_for_each(self, windows, described, answer):
+        """The buttons that look lists for each window of an app, front first. Windows are (title, x, y, width,
+        height), answer gives the driver's rows for one of them, and described is what toplevels prints."""
+        windows = [{"window_id": number, "pid": 7, "is_on_screen": True,
+                    **dict(zip(("title", "x", "y", "width", "height"), window))}
+                   for number, window in enumerate(windows)]
+
+        def cua(desktop, tool, window_id, **_):
+            title, *bounds = [windows[window_id][key] for key in ("title", "x", "y", "width", "height")]
+            return self.answer(title, bounds, *answer(window_id))
+
+        with mock.patch.object(deskbox, "windows_of", lambda desktop: windows), \
+                mock.patch.object(deskbox, "cua", cua), \
+                mock.patch.object(deskbox, "inside", lambda *command: json.dumps(described).encode()):
+            return [re.findall(r'push button "(.*?)"', str(deskbox.look("d", window["window_id"])[2]))
+                    for window in windows]
+
+    def test_rows_go_to_the_window_that_the_app_describes_there(self):
+        """The driver answers for a window without a tree, such as a native file dialog, with the only other window."""
+        main = (201, 170, 700, 450)
+        frame = (200, 150, 702, 475)  # with the border
+        button = (4, 0, "push button", "Main", (300, 250, 400, 34), None)
+        for name, title in (("", "app.py"), ("Main", "Main")):  # GTK 3 has no row for a window without a name
+            rows = [(0, None, "frame", name, frame, None)][:len(name)] + [button]
+            for front in (("Open File", 251, 220, 650, 420), (title, 211, 175, 690, 440), ("Large", 100, 60, 900, 650)):
+                with self.subTest(name, front=front):
+                    windows, described = [front, (title, *main)], [[name, frame, False]]
+                    self.assertEqual(self.listed_for_each(windows, described, lambda _, rows=rows: rows),
+                                     [[], ["Main"]], "the button is in the window behind")
+                    self.assertEqual(self.listed_for_each(windows[::-1], described, lambda _, rows=rows: rows),
+                                     [["Main"], []], "the button is in the window in front")
+
+    def test_gtk_4_windows_keep_their_controls_apart(self):
+        """All are at 0,0. The driver answers with all of them, and moves all rows to the window it was asked for."""
+        def answer(window):
+            x, y = ((350, 217), (340, 207))[window]
+            return [(0, 0, "application", first, (0, 0, 600, 400), None),
+                    (2, 1, "push button", "First", (x + 9, y + 9, 99, 30), 0),
+                    (0, 2, "application", second, (0, 0, 580, 380), None),
+                    (2, 3, "push button", "Second", (x + 9, y + 9, 99, 30), 2)]
+
+        for first, second in (("Main", "Dialog"), ("Main", ""), ("", "Dialog"), ("", ""), ("Same", "Same")):
+            with self.subTest(first=first, second=second):
+                windows = [(second, 350, 217, 580, 380), (first, 340, 207, 600, 400)]
+                described = [[first, [0, 0, 600, 400], False], [second, [0, 0, 580, 380], True]]
+                self.assertEqual(self.listed_for_each(windows, described, answer), [["Second"], ["First"]])
+
+    def test_of_two_windows_that_cannot_be_told_apart_the_front_one_is_listed(self):
+        """Two maximised windows with one title. The driver answers with both."""
+        place = (0, 0, 1280, 800)
+        rows = [row for i, name in ((0, "First"), (2, "Second")) for row in (
+            (0, i, "frame", "New Tab", place, None), (2, i + 1, "push button", name, (10, 10, 30, 30), i))]
+        for front, name in enumerate(("First", "Second")):
+            described = [["New Tab", place, number == front] for number in range(2)]
+            self.assertEqual(self.listed_for_each([("New Tab", *place)] * 2, described, lambda _: rows), [[name], []])
+
+    def test_a_popup_without_a_tree_does_not_list_the_window_below_it(self):
+        window = self.answer("app.py", (0, 0, 800, 600), (4, 0, "push button", "Save", (100, 100, 80, 30), None))
+        popup = self.answer("", (90, 90, 100, 50), (4, 0, "push button", "Save", (100, 100, 80, 30), None))
+        self.assertEqual(self.seen(window, popup), ([('push button "Save"', "@ 140 115")], [0]))
+
     def screen(self, *points):
         pixels = bytearray(1280 * 800 * 3)
         for x, y in points:
@@ -748,6 +809,19 @@ class Screen(unittest.TestCase):
         self.assertNotIn('"button 49"', text)
         self.assertRegex(text, r"\(\d\d more not in view")
         self.assertIn('"button 49"  (not in view)', run("see", self.desktop, "--all"))
+
+    def test_a_window_without_a_tree_does_not_show_the_controls_behind_it(self):
+        for name in ((), ("Main",)):
+            with self.subTest(name):
+                main = self.app("treeless", *name)
+                text = run("see", self.desktop, "--wait", "Open File")
+                self.assertIn("Controls of 'Open File'", text)
+                self.assertNotIn("push button", text, "the button is in the window behind")
+                self.assertNotIn("Behind", run("see", self.desktop, "--find", "push button"))
+                self.assertEqual(run("script", self.desktop, "print(controls('Behind'))"), "[]")
+                run("focus", self.desktop, main)
+                self.assertRegex(run("see", self.desktop), r'push button "Behind"  @ \d+ \d+')
+                self.doCleanups()
 
     def test_untitled_dialog_shows_its_buttons(self):
         self.app("dialog")
