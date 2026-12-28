@@ -43,7 +43,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import IO, Annotated, Any, Literal, cast, get_args, get_origin
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
 WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
 # An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
@@ -436,7 +436,7 @@ def rows(state: dict[str, Any], above: list[dict[str, Any]], popups: list[dict[s
         if not index and label and out and f'"{label}' in out[-1][0]:
             continue  # the text of the control just printed
         if re.match(r"(entry|text|combo box)\b", text) and "value=" not in text:
-            text += " (no value reported)"  # empty, or a Chromium app: the driver has no values for those
+            text += " (no value reported)"  # empty, or a dropdown of Chromium or Qt: the driver has no values for those
         place = ""
         if center and within(SCREEN, *center):
             if any(within(popup, *center) for popup in popups):
@@ -657,7 +657,7 @@ def move(desktop: Annotated[str, "Desktop id from up"], at: Annotated[Point, "x 
     """Move the pointer without clicking, for hover menus and tooltips."""
     on_screen(at)
     x, y = at
-    send(desktop, "click", x=x, y=y, button="none")
+    send(desktop, "hover", x=x, y=y)
     return f"Moved the pointer to {x},{y}"
 
 
