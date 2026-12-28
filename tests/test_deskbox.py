@@ -869,13 +869,21 @@ class Screen(unittest.TestCase):
         self.assertRegex(text, r"\(\d\d more not in view")
         self.assertIn('"button 49"  (not in view)', run("see", self.desktop, "--all"))
 
+    def see_without(self, control: str, behind: str) -> str:
+        """The screen when another window has opened in front of this one, which has the control."""
+        front, text, deadline = behind, "", time.monotonic() + 15
+        while (front == behind or control in text) and time.monotonic() < deadline:
+            text = run("see", self.desktop)
+            front = re.search(r"^(\d+) '", text, re.M)[1]
+        self.assertNotEqual(front, behind)
+        self.assertNotIn(control, text, "it is in the window behind")
+        return text
+
     def test_a_window_without_a_tree_does_not_show_the_controls_behind_it(self):
         for name in ((), ("Main",)):
             with self.subTest(name):
                 main = self.app("treeless", *name)
-                text = run("see", self.desktop, "--wait", "Open File")
-                self.assertIn("Controls of 'Open File'", text)
-                self.assertNotIn("push button", text, "the button is in the window behind")
+                self.assertIn("Controls of 'Open File'", self.see_without("push button", main))
                 self.assertNotIn("Behind", run("see", self.desktop, "--find", "push button"))
                 self.assertEqual(run("script", self.desktop, "print(controls('Behind'))"), "[]")
                 run("focus", self.desktop, main)
@@ -883,11 +891,7 @@ class Screen(unittest.TestCase):
                 self.doCleanups()
 
     def test_the_front_one_of_two_windows_in_one_place_keeps_its_controls(self):
-        self.app("twins")
-        text = ""
-        while len(re.findall("^[0-9]+ 'twins'", text, re.M)) < 2:
-            text = run("see", self.desktop)
-        self.assertNotIn('push button "First"', text, "it is in the window behind")
+        text = self.see_without('push button "First"', self.app("twins"))
         run("click", self.desktop, *re.search(r'combo box "pick".* @ (\d+) (\d+)', text).groups())
         text = run("see", self.desktop, "--wait", "entry")
         self.assertIn('push button "Second"', text, "the open list has the keyboard, not the window")
