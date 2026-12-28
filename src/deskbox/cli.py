@@ -443,50 +443,64 @@ def in_order(state: dict[str, Any]) -> list[Row]:
 BORDER = 1, 20, 1, 5  # pixels that Openbox adds to a window on the left, above, on the right and below
 
 
-def gap(frame: list[float], window: dict[str, Any]) -> float:
-    """How far a window that an app describes is from one on the screen, in pixels. Some apps count the border."""
-    x, y, width, height = (window[key] for key in ("x", "y", "width", "height"))
+def lies_on(frame: list[float], window: dict[str, Any]) -> bool:
+    """Whether a window that an app describes is this one on the screen. Some apps count the border, and a maximised
+    window has less of it."""
     left, top, right, bottom = BORDER
-    skipped = 0 if any(frame[:2]) else 2  # GTK 4 has sizes only: all of its windows are at 0,0
-    return min(sum(abs(a - b) for a, b in [*zip(frame, box)][skipped:]) for box in (
-        (x, y, width, height), (x - left, y - top, width + left + right, height + top + bottom)))
+    if not (0 <= frame[2] - window["width"] <= left + right and 0 <= frame[3] - window["height"] <= top + bottom):
+        return False
+    # GTK 4 tells sizes only: all of its windows are at 0,0.
+    return not any(frame[:2]) or 0 <= window["x"] - frame[0] <= left and 0 <= window["y"] - frame[1] <= top
 
 
 def tree(state: dict[str, Any]) -> list[Row]:
     """The rows of one window or popup, without those of the app's other windows. look adds these windows to the
-    driver's answer as others, and as described what toplevels says of the app."""
+    driver's answer as others, what toplevels says of the app as described, and the window with the keyboard."""
     bounds, title = state["window_bounds"], clean(state.get("window_title", ""))
     others, described = state.get("others", []), state.get("described", [])
     listed = in_order(state)
     elements = {e["element_index"]: e for e in state["elements"]}
 
     # The driver may answer with other windows of the same app: all of them, or only another one when this window
-    # has no tree (Electron's native file dialogs). It does not say so. Rows are this window's own if the window that
-    # the app describes lies here and not where another one is. For windows in one place, such as maximised ones, the
-    # title decides, and if they share that too, which one has the keyboard.
-    def is_own(name: str, frame: list[float] | None, active: bool = False) -> bool:
-        nearer = [gap(frame, bounds) - gap(frame, window) if frame else 0 for window in others]
-        rivals = [clean(window["title"]) for window, by in zip(others, nearer) if by == 0]
-        return max(nearer, default=0) <= 0 and (
-            not rivals or name == title and (active or title not in rivals))
+    # has no tree (Electron's native file dialogs). It does not say so. Their controls are behind this window, so leave
+    # out rows that surely belong to another window, and no others: an app can have names that differ from its titles,
+    # places in another scale, and the keyboard in a menu.
+    def elsewhere(name: str, frame: list[float] | None, active: bool | None = None) -> bool:
+        titles = [clean(window["title"]) for window in others]
+        if name and name == title and title not in titles:
+            return False
+        here = bool(frame and lies_on(frame, bounds))
+        there = [window["window_id"] for window in others if frame and lies_on(frame, window)]
+        if here != bool(there):
+            return not here
+        if name and name != title and name in titles:
+            return True
+        if state.get("keyboard") == state["window_id"]:  # then it is another window that does not have it
+            return active is False and any(active and lies_on(frame, bounds) for _, frame, active in described)
+        return active is True and state.get("keyboard") in there
 
     def fits(frame: list[float] | None) -> bool:
         return bool(frame and abs(frame[2] - bounds["width"]) < 64 and abs(frame[3] - bounds["height"]) < 64)
 
     starts = [i for i, row in enumerate(listed) if row.depth == 0]
+    nameless = [frame for name, frame, _ in described if not name]
     if not starts:  # the entries of a popup, or a window without a name, which the driver leaves out
-        own = [listed] if not others or any(is_own("", frame) for name, frame, _ in described if not name) else []
+        own = [] if nameless and all(elsewhere("", frame) for frame in nameless) else [listed]
     elif "popup" in state:  # the app's window once more
         own = []
     else:
         blocks = [(listed[a:b], [f[key] for key in "xywh"] if (f := listed[a].frame) else None)
                   for a, b in zip(starts, [*starts[1:], None])]
-        named = [(block, frame) for block, frame in blocks if block[0].name == title]
-        active = [active for name, _, active in described if name == title]
-        if len(active) != len(named):  # one opened or closed meanwhile
-            active = [False] * len(named)
-        own = [block for (block, frame), its in zip(named, active) if is_own(title, frame, its)] or [
-            block for block, frame in blocks if fits(frame) and is_own(block[0].name, frame)]
+        kept = []
+        for i, (block, frame) in enumerate(blocks):
+            alike = [other[0].name == block[0].name and place == frame for other, place in blocks]
+            active = [active for name, place, active in described if name == block[0].name and place == frame]
+            if not elsewhere(block[0].name, frame, active[sum(alike[:i])] if len(active) == sum(alike) else None):
+                kept.append((block, frame))
+        if all(block[0].name for block, _ in blocks) and any(lies_on(frame, bounds) for frame in nameless):
+            kept = blocks  # this window can be one without a row of its own, and its controls follow those of another
+        own = [block for block, _ in kept if title and block[0].name == title] or [
+            block for block, frame in kept if fits(frame)]
 
     def is_entry(index: int | None) -> bool:  # not by the depth: the driver leaves out containers without a name
         element = above = elements.get(index, {})
@@ -584,10 +598,13 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
         if "window_bounds" not in state:
             continue  # it closed while the driver was reading it
         state["others"] = [w for w in windows if w["pid"] == chosen["pid"] and w is not chosen]
-        twin = any(w["title"] == chosen["title"] for w in state["others"])
-        if state["others"] and (twin or state["tree_markdown"].startswith(" ")):  # or without a row for the window
-            state["described"] = [(clean(name), frame, active and chosen is windows[0]) for name, frame, active in
-                                  json.loads(inside(desktop, "toplevels", str(chosen["pid"])))]
+        answer = state["elements"] + state.get("observations", [])
+        only = [row.get("label", "") for row in answer if row["depth"] == 0] == [state.get("window_title", "")]
+        if state["others"] and answer and not only:  # rows that can be of another window
+            keyboard, described = inside(desktop, "sh", "-c", 'xprop -root _NET_ACTIVE_WINDOW; toplevels "$1"', "sh",
+                                         str(chosen["pid"])).decode().splitlines()
+            state["keyboard"] = int(keyboard.split()[-1], 0)  # 0x0 for none
+            state["described"] = [(clean(name), frame, active) for name, frame, active in json.loads(described)]
         above = [w for w in windows[:windows.index(chosen)] if w["is_on_screen"]]
         if not chosen["is_on_screen"]:
             found = [(text, "") for text, _ in rows(state, [])]

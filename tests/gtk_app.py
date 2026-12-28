@@ -1,5 +1,5 @@
 """Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | notes | busy | menu |
-treeless [TITLE] | counter STEPS | many COUNT"""
+treeless [TITLE] | twins | counter STEPS | many COUNT"""
 import ctypes
 import itertools
 import os
@@ -128,6 +128,27 @@ else:
             return 0
 
         ctypes.CDLL("libglib-2.0.so.0").g_timeout_add(1000, cover, None)
+    elif sys.argv[1] == "twins":  # two maximised windows with one title
+        def fill(twin, label: str) -> None:
+            pick, inner = new("combo_box_text"), new("box", 1, 4)
+            for text in (b"pick", b"entry"):
+                gtk.gtk_combo_box_text_append_text(pick, text)
+            gtk.gtk_combo_box_set_active(pick, 0)
+            for widget in (button("button", label), pick):
+                gtk.gtk_container_add(inner, widget)
+            gtk.gtk_container_add(twin, inner)
+            gtk.gtk_window_maximize(twin)
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def second(_) -> int:
+            twin = new("window", 0)
+            gtk.gtk_window_set_title(twin, b"twins")
+            fill(twin, "Second")
+            gtk.gtk_widget_show_all(twin)
+            return 0
+
+        fill(window, "First")
+        ctypes.CDLL("libglib-2.0.so.0").g_timeout_add(1000, second, None)
     elif sys.argv[1] == "counter":  # stands still for 1.5 s, then climbs by one every 0.4 s
         glib, label = ctypes.CDLL("libglib-2.0.so.0"), new("label", b"value 0")
         gtk.gtk_container_add(window, label)
