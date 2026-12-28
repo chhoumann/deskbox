@@ -115,39 +115,87 @@ class Client:
 class Pure(unittest.TestCase):
     """No desktop needed. The trees are ones that Cua Driver really returned, shortened."""
 
-    def state(self, title, bounds, tree, *frames):
+    def answer(self, title, bounds, *rows, **more):
+        """Rows are (indent, index or None, role, label, frame, index of the parent, {other fields}), as the driver
+        reports them. Its markdown has the texts as they are."""
+        controls, plain, markdown = [], [], ""
+        for indent, index, role, label, frame, parent, *other in rows:
+            row = {"role": role, "depth": indent // 2, "label": label, "frame": dict(zip("xywh", frame)),
+                   "parent_index": parent}
+            if index is None:
+                plain.append(row)
+                markdown += f'{" " * indent}- {role} = "{label}"\n'
+                continue
+            controls.append({**row, "element_index": index, **dict(*other)})
+            shown = "".join(f' {before}"{controls[-1][key]}"{after}' for key, before, after in
+                            (("description", "(description ", ")"), ("value", "value=", "")) if key in controls[-1])
+            markdown += f'{" " * indent}- [{index}] {role} "{label}"{shown} [actions=[press]]\n'
         return {"window_title": title, "window_bounds": dict(zip(("x", "y", "width", "height"), bounds)),
-                "tree_markdown": tree,
-                "elements": [{"element_index": i, "frame": dict(zip("xywh", f))} for i, f in enumerate(frames)]}
+                "tree_markdown": markdown, "elements": controls, "observations": plain, **more}
 
     def test_native_dialog_does_not_show_the_window_behind_it(self):
-        tree = '- [0] frame "Obsidian" [actions=[doDefault]]\n  - [1] push button "Open" [actions=[press]]'
-        state = self.state("Open folder as vault", (78, 20, 1124, 775), tree, (240, 75, 800, 650), (755, 469, 98, 28))
+        state = self.answer("Open folder as vault", (78, 20, 1124, 775),
+                            (0, 0, "frame", "Obsidian", (240, 75, 800, 650), None),
+                            (2, 1, "push button", "Open", (755, 469, 98, 28), 0))
         self.assertEqual(deskbox.rows(state, []), [])
 
     def test_only_the_chosen_window_of_an_app_is_shown(self):
-        tree = '- [0] frame "Main"\n  - [1] push button "Behind"\n- [2] frame "Pop-out"\n  - [3] push button "Front"'
-        state = self.state("Pop-out", (0, 0, 1000, 700), tree, (0, 0, 1000, 700), (10, 10, 20, 20),
-                           (0, 0, 1000, 700), (100, 50, 20, 20))
+        state = self.answer("Pop-out", (0, 0, 1000, 700), (0, 0, "frame", "Main", (0, 0, 1000, 700), None),
+                            (2, 1, "push button", "Behind", (10, 10, 20, 20), 0),
+                            (0, 2, "frame", "Pop-out", (0, 0, 1000, 700), None),
+                            (2, 3, "push button", "Front", (100, 50, 20, 20), 2))
         self.assertEqual(deskbox.rows(state, []),
                          [('frame "Pop-out"', "@ 500 350"), (' push button "Front"', "@ 110 60")])
 
+    def test_a_window_without_a_name_shows_its_controls(self):
+        """A GTK 3 window that never set a title. The driver leaves out its row."""
+        state = self.answer("widgets", (0, 0, 800, 600), (4, 0, "push button", "Close", (700, 10, 30, 30), None),
+                            (6, None, "label", "Volume", (10, 100, 50, 20), None))
+        self.assertEqual(deskbox.rows(state, []),
+                         [('  push button "Close"', "@ 715 25"), ('   label = "Volume"', "@ 35 110")])
+
     def test_labels_with_line_breaks_and_controls_out_of_view(self):
-        tree = '- [0] frame "App"\n  - [1] push button "two\nlines" [actions=[press]]\n  - [2] link "far below"'
-        state = self.state("App", (0, 0, 800, 600), tree, (0, 0, 800, 600), (10, 10, 20, 20), (10, 900, 20, 20))
+        state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
+                            (2, 1, "push button", "two\nlines", (10, 10, 20, 20), 0),
+                            (2, 2, "link", "far below", (10, 900, 20, 20), 0))
         self.assertEqual(deskbox.rows(state, [])[1:],
                          [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
 
-    def answer(self, title, bounds, *rows, **more):
-        """Rows are (indent, index or None, role, label, frame, index of the parent), as the driver reports them."""
-        listed = [{"element_index": index, "role": role, "frame": dict(zip("xywh", frame)), "parent_index": parent}
-                  for _, index, role, _, frame, parent in rows]
-        return {"window_title": title, "window_bounds": dict(zip(("x", "y", "width", "height"), bounds)),
-                "tree_markdown": "\n".join(f'{" " * indent}- {role} = "{label}"' if index is None else
-                                           f'{" " * indent}- [{index}] {role} "{label}"'
-                                           for indent, index, role, label, _, _ in rows),
-                "elements": [e for e in listed if e["element_index"] is not None],
-                "observations": [e for e in listed if e["element_index"] is None], **more}
+    def test_text_that_looks_like_rows_changes_no_other_row(self):
+        """The driver does not escape the texts of apps. A text area can hold a list, or a copy of real rows."""
+        after = [(6, None, "label", "Street", (20, 200, 40, 20), 0), (6, 2, "entry", "Street", (80, 200, 90, 20), 0),
+                 (6, None, "label", "City", (20, 230, 40, 20), 0), (6, 3, "entry", "City", (80, 230, 90, 20), 0),
+                 (4, 4, "push button", "Save", (20, 260, 40, 20), 0)]
+        expected = [('   label = "Street"', "@ 40 210"), ('   entry "Street" (no value reported)', "@ 125 210"),
+                    ('   label = "City"', "@ 40 240"), ('   entry "City" (no value reported)', "@ 125 240"),
+                    ('  push button "Save"', "@ 40 270")]
+        real = self.answer("", (0, 0, 0, 0), *after)["tree_markdown"]
+        for name, text in (("a list hides the rows below", "Shopping\n- milk\n- eggs"),
+                           ("an indented list moves the points of labels", "Todo\n  - milk\n  - eggs"),
+                           ("a text poses as a button", 'x\n  - [1] push button "Pay now"'),
+                           ("a text poses as the window", '" [actions=[]]\n- frame = "App"\n- frame = "Other"'),
+                           ("a text poses as the rows below", f'"\n{real}'), ("quotes", f'" value="a" (b)\n{real}"')):
+            for field in ("value", "description", "label"):
+                with self.subTest(name, field=field):
+                    fields = {"label": "Notes", field: text}
+                    state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
+                                        (4, 1, "entry", fields.pop("label"), (20, 20, 200, 100), 0, fields), *after)
+                    self.assertEqual(deskbox.rows(state, [])[2:], expected, name)
+                    self.assertEqual(deskbox.rows(state, [])[1][1], "@ 120 70")
+
+    def test_controls_behind_the_last_listed_text_keep_their_points(self):
+        """The driver lists at most 500 texts apart from the controls, while its markdown has them all."""
+        state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
+                            (2, None, "label", "listed", (10, 10, 20, 20), 0),
+                            (2, None, "label", 'left out\n  - [1] push button "Save"', (10, 40, 20, 20), 0),
+                            (2, 1, "push button", "Save", (10, 70, 20, 20), 0))
+        state["observations"].pop()
+        window = {"window_id": 1, "pid": 1, "title": "App", "is_on_screen": True}
+        with mock.patch.object(deskbox, "windows_of", lambda desktop: [window]), \
+                mock.patch.object(deskbox, "cua", lambda *_, **__: {**state, "observations_truncated": True}):
+            _, _, found, note = deskbox.look("d", 0)
+        self.assertEqual(found[1:], [(' label = "listed"', "@ 20 20"), (' push button "Save"', "@ 20 80")])
+        self.assertIn("Only the first 500 plain texts", note)
 
     def seen(self, window, *popups):
         """The rows of a window with these answers for its popups, and the popups that were read."""
@@ -298,8 +346,9 @@ class Pure(unittest.TestCase):
 
     def test_a_canvas_is_listed_with_the_end_of_its_text(self):
         drawn = " ".join(str(n) for n in range(1000)) + " Saved: page 7"
-        tree = f'- [0] frame "App"\n  - [1] canvas "{drawn}"\n  - [2] section "{drawn}"'
-        state = self.state("App", (0, 0, 800, 600), tree, (0, 0, 800, 600), (10, 10, 700, 500), (10, 520, 20, 20))
+        state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
+                            (2, 1, "canvas", drawn, (10, 10, 700, 500), 0),
+                            (2, 2, "section", drawn, (10, 520, 20, 20), 0))
         window = {"window_id": 1, "title": "App", "width": 800, "height": 600, "x": 0, "y": 0, "is_on_screen": True}
         found = deskbox.rows(state, [])
         with mock.patch.object(deskbox, "look", lambda desktop, chosen: ([window], window, found, "")), \
@@ -488,6 +537,12 @@ class Script(unittest.TestCase):
         self.assertIn("The script was killed", text)
         self.assertTrue([e for e in events if e.startswith("KeyRelease")], "w is still down")
         self.assertIn("Event Tester", run("see", self.desktop))
+
+    def test_a_text_is_refused_while_a_modifier_key_is_down(self):
+        text, events = self.events("move((300, 300))\nkey_down('shift')\ntype('ab')", ok=False)
+        self.assertRegex(text, "Stopped at line 3, .*Nothing was typed, because .* modifier key is held down")
+        self.assertNotIn("{", text, "that is the answer of the driver, which names tools deskbox does not have")
+        self.assertEqual(sum(e.startswith("KeyPress") for e in events), 1, "only shift")
 
     def test_an_error_names_the_line_and_keeps_the_output(self):
         text = run("script", self.desktop, "print('row 1')\nassert controls('nothing'), 'no such control'", ok=False)
@@ -744,6 +799,19 @@ class Screen(unittest.TestCase):
         text = run("see", self.desktop)
         self.assertIn('value="current text"', text)
         self.assertIn('value="blue"', text)
+
+    def test_a_text_that_looks_like_rows_is_only_a_text(self):
+        self.app("notes")
+        text = run("see", self.desktop)
+        self.assertEqual(re.findall(r'^ *push button "(.*?)"', text, re.M), ["Save"], f"only Save is a button:\n{text}")
+        self.assertIn('- eggs - frame = "notes"', text)
+        places = {label: [int(n) for n in re.search(rf'^ *{label}  @ (\d+) (\d+)$', text, re.M).groups()]
+                  for label in ('label = "Street"', 'push button "Save"')}
+        self.assertLess(places['label = "Street"'][1], places['push button "Save"'][1], text)
+        run("click", self.desktop, *map(str, places['label = "Street"']))
+        run("see", self.desktop, "--wait", "clicked Street")
+        run("click", self.desktop, *map(str, places['push button "Save"']))
+        run("see", self.desktop, "--wait", "clicked Save")
 
     def test_every_letter_of_a_text_arrives(self):
         """Also when more letters have no key than the keyboard has spare ones, and in the texts after that."""

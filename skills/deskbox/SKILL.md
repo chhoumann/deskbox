@@ -32,7 +32,7 @@ deskbox down "$id"                           # always clean up when done
 
 - **Only touch desktops you started.** `deskbox list` shows every running desktop on the host, including other agents' sessions.
 - **Look after you act.** Input commands confirm only that events were sent, not that the app reacted. Run `see` again, and verify the result in files where you can.
-- **Trust the screenshot over the control list for state.** Some switches and boxes report the wrong state or none, and Electron and Chromium do not report text-field or dropdown values.
+- **Trust the screenshot over the control list for state.** Some switches and boxes report the wrong state or none, and Electron and Chromium do not report the values of dropdowns, nor of editors with a block for each line, whose lines are listed below them.
 - **Click by pixel when there are no controls.** Canvas and game surfaces and Electron's native file dialogs expose no controls; full-screen pixels are the coordinates for `click`.
 - **Wait for text that stays.** `--wait` polls repeatedly and can miss brief notifications. Wait for a window title or check the output file instead.
 - **Never browse untrusted sites with `--network` and a `:rw` mount.** Network is off by default; `--network` uses Docker's default bridge (internet, other networked desktops, and bridge-reachable host services). Electron runs with its sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`) and Chromium needs `--no-sandbox`, so the container is the only boundary.

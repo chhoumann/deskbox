@@ -32,12 +32,12 @@ You need Linux on x86_64, Docker 25 or newer that your user can run, Python 3.10
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.4.1
-pipx install git+https://github.com/chhoumann/deskbox@v0.4.1
-pip install git+https://github.com/chhoumann/deskbox@v0.4.1     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.4.2
+pipx install git+https://github.com/chhoumann/deskbox@v0.4.2
+pip install git+https://github.com/chhoumann/deskbox@v0.4.2     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.1 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.2 deskbox --help`.
 
 ### From the shell
 
@@ -85,7 +85,7 @@ Other clients take the command `deskbox` with the argument `mcp`. A client with 
 
 - **`see` prints `@ x y` for each control in view.** Pass those numbers to `click`. They are also pixels of the 1280x800 screenshot, so you can click things that have no control: canvases, games, and the native file dialogs of Electron apps. `--find TEXT` also searches controls that are not in view, and `--all` lists them.
 - **Look after you act.** An action reports that input was sent, not that the app reacted. Run `see` again, and check the result in the app's files where you can. While an app starts it can show one screen briefly and then another, so wait for text that only the screen you want has.
-- **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of text fields and dropdowns.
+- **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of dropdowns, nor of editors that keep each line in a block of its own. The lines of these are listed below the editor.
 - **To let something load or settle,** use `see "$id" --wait-seconds 5` without `--wait`. It waits that long and then reads the screen.
 - **The text of a canvas** can be long, so `see` shows only its end, after "...". `--find` shows all of it.
 - **`--wait` can miss short messages.** It reads the screen about once a second in a large app. Wait for what stays, such as the new window title, or check the saved file.
@@ -180,18 +180,18 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.4.1
+FROM ghcr.io/chhoumann/deskbox:0.4.2
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
 To build the deskbox image yourself, which takes a few minutes:
 
 ```sh
-git clone --branch v0.4.1 https://github.com/chhoumann/deskbox && cd deskbox
+git clone --branch v0.4.2 https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 ```
 
-Then use `FROM deskbox:0.4.1` in your own.
+Then use `FROM deskbox:0.4.2` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
 
@@ -228,7 +228,7 @@ deskbox keeps an app you are testing away from your files, your screen and other
 **Speed**
 
 - `up` takes about 0.6 s once the image is on the host, measured on a 16-thread machine.
-- `see` takes about 0.2 s in a small app, 0.6 s in one that exposes no controls, and 1 to 2 s in a large one such as Inkscape.
+- `see` takes about 0.3 to 0.4 s in most apps, also in those that expose no controls, and 0.6 to 1 s in large ones such as Inkscape or a long web form.
 
 **Edge cases**
 

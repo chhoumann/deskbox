@@ -30,8 +30,8 @@ RUN $APT -o Acquire::https::Verify-Peer=false update \
  `# The published image must stay free of AGPL software: an update that brings some in fails here.` \
  && ! grep -lE '^License: AGPL' /usr/share/doc/*/copyright
 
-ADD --checksum=sha256:07b49e93c1b05f9f4d60f50ed25e01f0a8ef93ecffb65f255970075c3277afff \
-    https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-linux-x86_64-binary.tar.gz /tmp/cua.tgz
+ADD --checksum=sha256:80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131 \
+    https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-x86_64-binary.tar.gz /tmp/cua.tgz
 ADD --checksum=sha256:b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6 \
     https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz /tmp/novnc.tgz
 ADD --checksum=sha256:b6413e364efd04f3c92ec8c17747e3c4adc20157c2ef1c5d019a26d944a46df8 \
@@ -61,14 +61,14 @@ RUN for crate in $(grep -aoE 'index\.crates\.io-[0-9a-f]+/[^/]+/' /usr/local/bin
         || { echo "No notice for $crate. Run scripts/cua-notices again."; exit 1; }; \
     done
 ADD --checksum=sha256:c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9 --chmod=644 \
-    https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.86.0/LICENSE.md /usr/share/doc/cua-driver/
-ADD --checksum=sha256:f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334 --chmod=644 \
-    https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.86.0/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md \
+    https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.87.0/LICENSE.md /usr/share/doc/cua-driver/
+ADD --checksum=sha256:a8283559282c99a698df16b3e791cefdd1a9b09aadd67f0aad13077c064c9fbd --chmod=644 \
+    https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.87.0/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md \
     /usr/share/doc/cua-driver/
 LABEL org.opencontainers.image.source=https://github.com/chhoumann/deskbox
 # Images built from this one have both too, and so do their desktops. deskbox works only with its own version: up reads
 # the label, and lifeline compares the variable with the version of the program that wants to send input.
-ENV DESKBOX_VERSION=0.4.1
+ENV DESKBOX_VERSION=0.4.2
 LABEL deskbox.version=$DESKBOX_VERSION
 
 # The desktop's addresses are fixed, so every `docker exec` finds it without a wrapper.

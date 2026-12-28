@@ -4,9 +4,8 @@
     git clone --depth 1 --branch cua-driver-rs-vX.Y.Z https://github.com/trycua/cua
     scripts/cua-notices cua/libs/cua-driver/rust/Cargo.toml >src/deskbox/image/cua-driver-crates.txt
 
-Needs cargo. The features are those of Cua's release workflow. It builds cua-driver, cursor-theme-cli and
-cua-driver-sdk together, which adds to the features of the crates they share. ROOTS leaves out the SDK, because
-cua-driver depends on it.
+Needs cargo. The features are those of Cua's release workflow. It builds cua-driver and cua-driver-sdk together, which
+adds to the features of the crates they share. ROOT is cua-driver alone, because it depends on the SDK.
 """
 import json
 import re
@@ -14,15 +13,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOTS = {"cua-driver", "cursor-theme-cli"}
+ROOT = "cua-driver"
 metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform=x86_64-unknown-linux-gnu",
-     "--features=cua-driver/portal-input", f"--manifest-path={sys.argv[1]}"]))
+     "--features=cua-driver/portal-input,cua-driver/portal-capture", f"--manifest-path={sys.argv[1]}"]))
 packages = {package["id"]: package for package in metadata["packages"]}
 needs = {node["id"]: [dep["pkg"] for dep in node["deps"] if any(kind["kind"] is None for kind in dep["dep_kinds"])]
          for node in metadata["resolve"]["nodes"]}
 used: set[str] = set()
-waiting = [id for id, package in packages.items() if package["name"] in ROOTS]
+waiting = [id for id, package in packages.items() if package["name"] == ROOT]
 while waiting:
     if (id := waiting.pop()) not in used:
         used.add(id)
