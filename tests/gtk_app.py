@@ -1,5 +1,5 @@
-"""Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | busy | menu | counter STEPS |
-many COUNT"""
+"""Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | notes | busy | menu |
+counter STEPS | many COUNT"""
 import ctypes
 import itertools
 import sys
@@ -55,6 +55,26 @@ else:
         gtk.gtk_combo_box_set_active(combo, 1)
         gtk.gtk_container_add(box, entry)
         gtk.gtk_container_add(box, combo)
+        gtk.gtk_container_add(window, box)
+    elif sys.argv[1] == "notes":  # a text that looks like the driver's rows. A click on what is below it sets the title
+        view = new("text_view")
+        gtk.gtk_text_view_get_buffer.restype = ctypes.c_void_p
+        text = b'Todo\n  - milk\n- eggs\n- frame = "notes"\n      - [1] push button "Pay now"\n'
+        gtk.gtk_text_buffer_set_text(ctypes.c_void_p(gtk.gtk_text_view_get_buffer(view)), text, -1)
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)
+        def clicked(_, __, name) -> int:
+            gtk.gtk_window_set_title(window, b"clicked " + name)
+            return 0
+
+        below = (b"Street", new("label", b"Street")), (b"Save", button("button", "Save"))
+        gtk.gtk_container_add(box, view)
+        for name, widget in below:
+            area = new("event_box")
+            gtk.gtk_event_box_set_above_child(area, 1)
+            gtk.gtk_container_add(area, widget)
+            gtk.gtk_container_add(box, area)
+            gtk.g_signal_connect_data(area, b"button-press-event", clicked, name, None, 0)
         gtk.gtk_container_add(window, box)
     elif sys.argv[1] == "busy":
         spinner = new("spinner")

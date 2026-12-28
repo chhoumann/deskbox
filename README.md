@@ -85,7 +85,7 @@ Other clients take the command `deskbox` with the argument `mcp`. A client with 
 
 - **`see` prints `@ x y` for each control in view.** Pass those numbers to `click`. They are also pixels of the 1280x800 screenshot, so you can click things that have no control: canvases, games, and the native file dialogs of Electron apps. `--find TEXT` also searches controls that are not in view, and `--all` lists them.
 - **Look after you act.** An action reports that input was sent, not that the app reacted. Run `see` again, and check the result in the app's files where you can. While an app starts it can show one screen briefly and then another, so wait for text that only the screen you want has.
-- **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of dropdowns.
+- **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of dropdowns, nor of editors that keep each line in a block of its own. The lines of these are listed below the editor.
 - **To let something load or settle,** use `see "$id" --wait-seconds 5` without `--wait`. It waits that long and then reads the screen.
 - **The text of a canvas** can be long, so `see` shows only its end, after "...". `--find` shows all of it.
 - **`--wait` can miss short messages.** It reads the screen about once a second in a large app. Wait for what stays, such as the new window title, or check the saved file.

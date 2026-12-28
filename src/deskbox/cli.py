@@ -41,7 +41,7 @@ import traceback
 import zlib
 from pathlib import Path
 from collections.abc import Callable
-from typing import IO, Annotated, Any, Literal, cast, get_args, get_origin
+from typing import IO, Annotated, Any, Literal, NamedTuple, cast, get_args, get_origin
 
 VERSION = "0.4.2"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
@@ -379,22 +379,72 @@ def within(box: dict[str, Any], x: int, y: int) -> bool:
     return bool(box["x"] <= x < box["x"] + box["width"] and box["y"] <= y < box["y"] + box["height"])
 
 
-# Indent, element index or "", text, center, and whether it is an entry of a menu or list that opens as a popup
-Control = tuple[int, str, str, Point | None, bool]
+class Row(NamedTuple):
+    """A control, or a plain text without an index."""
+    depth: int
+    number: int | None  # the driver's index
+    role: str
+    name: str
+    about: str
+    value: str | None
+    state: str  # such as " checked=true"
+    frame: dict[str, Any] | None
+    entry: bool = False  # of a menu or list that opens as a popup
 
 
-def tree(state: dict[str, Any]) -> list[Control]:
-    """The controls of one window or popup, without those of the app's other windows."""
-    bounds, title = state["window_bounds"], state.get("window_title")
-    elements = {str(e["element_index"]): e for e in state["elements"]}
-    others = (e.get("frame") for e in state.get("observations", []))  # frames of the rows without index, in order
-    parsed: list[tuple[int, str, str, dict[str, Any] | None]] = []  # indent, element index or "", text, frame
-    for line in re.sub("[\ufffc\u200b]", "", state.get("tree_markdown", "")).splitlines():
-        if row := re.fullmatch(r"(\s*)- (?:\[(\d+)\] )?(.*)", line):
-            frame = elements.get(row[2], {}).get("frame") if row[2] else next(others, None)
-            parsed.append((len(row[1]), row[2] or "", row[3], frame))
-        elif parsed:  # a label with a line break in it
-            parsed[-1] = (*parsed[-1][:2], parsed[-1][2] + " " + line, parsed[-1][3])
+def clean(text: str) -> str:
+    """The text of an app on one line, without the characters that stand for embedded objects."""
+    return " ".join(re.sub("[\ufffc\u200b]", "", text).splitlines())
+
+
+def in_order(state: dict[str, Any]) -> list[Row]:
+    """All rows of the driver's answer. It lists controls and plain texts apart, and only its markdown tells how they
+    follow each other. That has the texts of apps as they are, so they can look like rows. Rows therefore come from the
+    lists alone, and the markdown is only searched for the next row of each, behind the texts of the row before."""
+    markdown = state.get("tree_markdown", "")
+    controls = sorted(state["elements"], key=lambda e: -e["element_index"])  # the next one is the last
+    texts = state.get("observations", [])[::-1]
+    out: list[Row] = []
+    at = 0
+
+    def passed(text: str) -> bool:
+        nonlocal at
+        if markdown.startswith(text, at):
+            at += len(text)
+            return True
+        return False
+
+    while at < len(markdown):
+        if texts and passed("  " * texts[-1]["depth"] + '- {role} = "{label}"\n'.format(**texts[-1])):
+            row = texts.pop()
+            out.append(Row(row["depth"], None, row["role"], clean(row["label"]), "", None, "", row.get("frame")))
+        elif controls and passed("  " * controls[-1]["depth"] + '- [{element_index}] {role} "'.format(**controls[-1])):
+            row = controls.pop()
+            name, about, value = row.get("label", ""), row.get("description", ""), row.get("value")
+            if not passed(name + '"'):  # the name is blank, and the list has the description in its place
+                name, at = "", markdown.index('"', at) + 1
+            # Behind the description, the list has notes of the driver, each after a semicolon.
+            ends = (end for end in range(len(about), 0, -1) if about[end:end + 1] in ("", ";"))
+            about = next((about[:end] for end in ends if passed(f' (description "{about[:end]}")')), "")
+            if value:
+                passed(f' value="{value}"')
+            end = markdown.index("\n", at)
+            notes = re.findall(r'(?: \([^"()]*\))*$', markdown[at:end])[0]  # such as " (closed menu, 3 items; ...)"
+            at = end + 1
+            shown = "".join(f" {key}={str(row[key]).lower()}" for key in ("checked", "expanded") if key in row)
+            shown += " [enabled=false]" * (row.get("enabled") is False) + notes
+            out.append(Row(row["depth"], row["element_index"], row["role"], clean(name), clean(about),
+                           clean(value) if value else None, shown, row.get("frame")))
+        else:  # a plain text behind the 500th, where that list ends
+            at = markdown.find("\n", at) + 1 or len(markdown)
+    return out
+
+
+def tree(state: dict[str, Any]) -> list[Row]:
+    """The rows of one window or popup, without those of the app's other windows."""
+    bounds, title = state["window_bounds"], clean(state.get("window_title", ""))
+    listed = in_order(state)
+    elements = {e["element_index"]: e for e in state["elements"]}
 
     # The driver may answer with other windows of the same app: all of them, or only another one when this window
     # has no tree (Electron's native file dialogs). Their controls are behind this window, so keep only its own.
@@ -403,24 +453,28 @@ def tree(state: dict[str, Any]) -> list[Control]:
             return False
         return bool(abs(frame["w"] - bounds["width"]) < 64 and abs(frame["h"] - bounds["height"]) < 64)
 
-    starts = [i for i, row in enumerate(parsed) if row[0] == 0]
-    blocks = [parsed[a:b] for a, b in zip(starts, [*starts[1:], None])]
-    own = [b for b in blocks if title and f'"{title}"' in b[0][2]] or [b for b in blocks if fits(b[0][3])]
-    if "popup" in state:  # a tree of entries without a window, or else the app's window once more
-        own = [] if starts else [parsed]
+    starts = [i for i, row in enumerate(listed) if row.depth == 0]
+    blocks = [listed[a:b] for a, b in zip(starts, [*starts[1:], None])]
+    if not starts:  # the entries of a popup, or a window without a name, which the driver leaves out
+        own = [listed]
+    elif "popup" in state:  # the app's window once more
+        own = []
+    else:
+        own = [b for b in blocks if title and b[0].name == title] or [b for b in blocks if fits(b[0].frame)]
 
-    def is_entry(index: str) -> bool:  # not by the indent: the driver leaves out containers without a name
+    def is_entry(index: int | None) -> bool:  # not by the depth: the driver leaves out containers without a name
         element = above = elements.get(index, {})
-        while above := elements.get(str(above.get("parent_index")), {}):  # Chromium groups entries in panels
+        while above := elements.get(above.get("parent_index"), {}):  # Chromium groups entries in panels
             if above["role"] in ("menu", "menu item", "combo box"):  # Qt menu bars have menu items only
                 return bool(re.search("menu|item|cell", element["role"]))  # not the text of an editable combo box
         return False
 
-    out: list[Control] = []
-    for indent, index, text, frame in (row for block in own for row in block):
-        center = (int(frame["x"] + frame["w"] / 2), int(frame["y"] + frame["h"] / 2)) if frame else None
-        out.append((indent, index, text, center, "popup" in state or is_entry(index)))
-    return out
+    return [row._replace(entry="popup" in state or is_entry(row.number)) for block in own for row in block]
+
+
+def center(row: Row) -> Point | None:
+    frame = row.frame
+    return (int(frame["x"] + frame["w"] / 2), int(frame["y"] + frame["h"] / 2)) if frame else None
 
 
 def rows(state: dict[str, Any], above: list[dict[str, Any]], popups: list[dict[str, Any]] = []
@@ -428,22 +482,35 @@ def rows(state: dict[str, Any], above: list[dict[str, Any]], popups: list[dict[s
     """The window's accessibility tree as (text, place). The place is the point to click, or empty when the
     control is not in view. above are the windows in front of this one, popups the bounds of its open menus."""
     out: list[tuple[str, str]] = []
-    for indent, index, text, center, entry in tree(state):
-        text = re.sub(r" \[actions=\[[^]]*\]\]| actions=\[[^]]*\]", "", text)
-        label = found[1] if (found := re.search(r'"\s*([^"].*?)\s*"', text)) else ""
-        if not label and re.match(r"(section|panel|filler|frame|unknown|group|static)\b", text):
+    last: Row | None = None
+    for row in tree(state):
+        name, point = row.name.strip(), center(row)
+        nameless = not (name or row.about or row.value)
+        if nameless and re.match(r"(section|panel|filler|frame|unknown|group|static)\b", row.role):
             continue  # a layout box without a name
-        if not index and label and out and f'"{label}' in out[-1][0]:
-            continue  # the text of the control just printed
-        if re.match(r"(entry|text|combo box)\b", text) and "value=" not in text:
-            text += " (no value reported)"  # empty, or a dropdown of Chromium or Qt: the driver has no values for those
+        if row.number is None and last:  # leave out the text in the row just printed, and beside a control its label
+            if row.depth > last.depth and any(
+                    said.strip().startswith(name) for said in (last.name, last.about, last.value or "")):
+                continue
+            if last.number is not None and last.name.strip() == name:
+                continue
+        last = row
+        text = f'{row.role}{" =" if row.number is None else ""} "{row.name}"'
+        if row.about:
+            text += f' (description "{row.about}")'
+        if row.value is not None:
+            text += f' value="{row.value}"'
+        text += row.state
+        if row.value is None and re.match(r"(entry|text|combo box)\b", row.role):
+            # Empty, or a dropdown of Chromium or Qt, or a web editor with a block for each line, listed below it.
+            text += " (no value reported)"
         place = ""
-        if center and within(SCREEN, *center):
-            if any(within(popup, *center) for popup in popups):
-                place = "@ {} {}".format(*center) if entry else "(covered by a popup)"
-            elif within(state["window_bounds"], *center):
-                place = COVERED if any(within(w, *center) for w in above) else "@ {} {}".format(*center)
-        out.append((" " * (indent // 2) + text, place))
+        if point and within(SCREEN, *point):
+            if any(within(popup, *point) for popup in popups):
+                place = "@ {} {}".format(*point) if row.entry else "(covered by a popup)"
+            elif within(state["window_bounds"], *point):
+                place = COVERED if any(within(w, *point) for w in above) else "@ {} {}".format(*point)
+        out.append((" " * row.depth + text, place))
     return out
 
 
@@ -453,7 +520,7 @@ def with_popups(state: dict[str, Any], read: Callable[..., dict[str, Any]]
     states = [state]
 
     def has_entries(box: dict[str, Any]) -> bool:
-        return any(entry and center and within(box, *center) for part in states for *_, center, entry in tree(part))
+        return any(row.entry and (at := center(row)) and within(box, *at) for part in states for row in tree(part))
 
     def in_view(box: dict[str, Any]) -> bool:  # apps keep some popups outside the screen
         right, bottom = box["x"] + box["width"], box["y"] + box["height"]
@@ -499,6 +566,8 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
             note = "INCOMPLETE: part of this window has thousands of controls, which are left out. Work there by pixel."
         elif state.get("truncated") or state.get("web_content_pending") or not state.get("bounds_complete", True):
             note = "INCOMPLETE: the app did not answer in time, so controls or their positions are missing. Try again."
+        elif state.get("observations_truncated"):
+            note = "Only the first 500 plain texts of this window are listed, but all of its controls."
         elif not any(place for _, place in found) and not state["elements"]:
             note = "This app exposes no controls. Work from the screenshot."
         elif not found:
@@ -699,8 +768,14 @@ def scroll(
 
 def type_(desktop: Annotated[str, "Desktop id from up"], text: str) -> str:
     """Type text into whatever has keyboard focus."""
-    # Without a delay the driver sends keys in batches, and Blender then takes "oo" for one held key.
-    send(desktop, "type_text", text=text, literal=True, delay_ms=10)
+    try:
+        # Without a delay the driver sends keys in batches, and Blender then takes "oo" for one held key.
+        send(desktop, "type_text", text=text, literal=True, delay_ms=10)
+    except Problem as problem:
+        if "a modifier key is held" not in str(problem):
+            raise
+        raise Problem("Nothing was typed, because ctrl, shift, alt or another modifier key is held down. Release it "
+                      "first. For combinations such as ctrl+a use key.") from None
     return f"Typed {len(text)} characters"
 
 
@@ -745,7 +820,8 @@ def script(
     blobs(color, region=screen, tolerance=16) -> [{"x", "y", "w", "h", "pixels"}], areas by size, x, y the center
     pixel(point) -> color; grab(region) -> pixels, to compare
     click(point, button="left", count=1); move(point); scroll(point, steps), down > 0
-    drag([point, ...], seconds=0.5) in one stroke; key("ctrl+a", "Return"); key_down(k); key_up(k); type(text)
+    drag([point, ...], seconds=0.5) in one stroke; key("ctrl+a", "Return"); key_down(k); key_up(k)
+    type(text), which is refused while a key such as shift is held down
     sleep(seconds); now()"""
     if not 1 <= seconds <= SCRIPT_SECONDS:
         raise Problem(f"seconds must be between 1 and {SCRIPT_SECONDS}. Nothing was sent.")
