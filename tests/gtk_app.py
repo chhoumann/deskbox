@@ -1,7 +1,8 @@
 """Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | notes | busy | menu |
-counter STEPS | many COUNT"""
+treeless [TITLE] | twins | counter STEPS | many COUNT"""
 import ctypes
 import itertools
+import os
 import sys
 
 gtk = ctypes.CDLL("libgtk-3.so.0")
@@ -46,7 +47,8 @@ if sys.argv[1] == "dialog":  # a question with Yes and No, and no window title
     window = new("message_dialog", None, 0, 2, 4, b"Overwrite the file?")
 else:
     window, box = new("window", 0), new("box", 1, 4)
-    gtk.gtk_window_set_title(window, sys.argv[1].encode())
+    if sys.argv[1:] != ["treeless"]:
+        gtk.gtk_window_set_title(window, sys.argv[-1 if sys.argv[1] == "treeless" else 1].encode())
     if sys.argv[1] == "fields":
         entry, combo = new("entry"), new("combo_box_text")
         gtk.gtk_entry_set_text(entry, b"current text")
@@ -103,6 +105,50 @@ else:
 
         gtk.gtk_widget_add_events(window, 1 << 8)  # GDK_BUTTON_PRESS_MASK
         gtk.g_signal_connect_data(window, b"button-press-event", pressed, None, None, 0)
+    elif sys.argv[1] == "treeless":  # with a second window in front that only the X server knows, as of another toolkit
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.restype = x11.XCreateSimpleWindow.restype = x11.XInternAtom.restype = ctypes.c_ulong
+        gtk.gtk_window_set_default_size(window, 700, 450)
+        gtk.gtk_window_move(window, 200, 150)
+        gtk.gtk_container_add(box, button("button", "Behind"))
+        gtk.gtk_container_add(window, box)
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def cover(_) -> int:
+            display, cardinal, replace = ctypes.c_void_p(x11.XOpenDisplay(None)), ctypes.c_ulong(6), 0
+            root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
+            front = ctypes.c_ulong(x11.XCreateSimpleWindow(display, root, 210, 155, 690, 440, 0, 0, 0xFFFFFF))
+            name, pid = ctypes.c_ulong(x11.XInternAtom(display, b"_NET_WM_PID", 0)), ctypes.c_ulong(os.getpid())
+            x11.XStoreName(display, front, b"Open File")
+            x11.XChangeProperty(display, front, name, cardinal, 32, replace, ctypes.byref(pid), 1)
+            x11.XMapRaised(display, front)
+            x11.XMoveWindow(display, front, 210, 155)
+            x11.XFlush(display)
+            return 0
+
+        ctypes.CDLL("libglib-2.0.so.0").g_timeout_add(1000, cover, None)
+    elif sys.argv[1] == "twins":  # two maximised windows with one title
+        def fill(twin, label: str) -> None:
+            pick, inner = new("combo_box_text"), new("box", 1, 4)
+            for text in (b"pick", b"entry"):
+                gtk.gtk_combo_box_text_append_text(pick, text)
+            gtk.gtk_combo_box_set_active(pick, 0)
+            for widget in (button("button", label), pick):
+                gtk.gtk_container_add(inner, widget)
+            gtk.gtk_container_add(twin, inner)
+            gtk.gtk_window_maximize(twin)
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def second(_) -> int:
+            twin = new("window", 0)
+            gtk.gtk_window_set_title(twin, b"twins")
+            fill(twin, "Second")
+            gtk.gtk_widget_show_all(twin)
+            return 0
+
+        fill(window, "First")
+        ctypes.CDLL("libglib-2.0.so.0").g_timeout_add(1000, second, None)
     elif sys.argv[1] == "counter":  # stands still for 1.5 s, then climbs by one every 0.4 s
         glib, label = ctypes.CDLL("libglib-2.0.so.0"), new("label", b"value 0")
         gtk.gtk_container_add(window, label)

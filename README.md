@@ -32,12 +32,12 @@ You need Linux on x86_64, Docker 25 or newer that your user can run, Python 3.10
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.4.2
-pipx install git+https://github.com/chhoumann/deskbox@v0.4.2
-pip install git+https://github.com/chhoumann/deskbox@v0.4.2     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.4.3
+pipx install git+https://github.com/chhoumann/deskbox@v0.4.3
+pip install git+https://github.com/chhoumann/deskbox@v0.4.3     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.2 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.3 deskbox --help`.
 
 ### From the shell
 
@@ -180,18 +180,18 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.4.2
+FROM ghcr.io/chhoumann/deskbox:0.4.3
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
 To build the deskbox image yourself, which takes a few minutes:
 
 ```sh
-git clone --branch v0.4.2 https://github.com/chhoumann/deskbox && cd deskbox
+git clone --branch v0.4.3 https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 ```
 
-Then use `FROM deskbox:0.4.2` in your own.
+Then use `FROM deskbox:0.4.3` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
 
@@ -234,7 +234,7 @@ deskbox keeps an app you are testing away from your files, your screen and other
 
 - A window with more than about 5000 controls, such as a spreadsheet, is not listed completely. `see` says so.
 - The context menus of Qt and GTK 4 apps expose no entries. Click them by pixel.
-- If an app returns only the controls of another window of nearly the same size (within 64 pixels), `see` can show those by mistake. Compare with the screenshot.
+- It is not always clear which window of an app the controls belong to. `see` can then list those of another window or of both. This concerns windows in nearly the same place while a menu is open, or if one has no title or no controls of its own, and an app that is busy or scales itself. A window that moves at that moment can miss its controls. Use the screenshot there, or look again when the app is at rest.
 - `exec` output and saved recordings are read into host memory without a size limit. `exec` returns text only and exits with 1 when the command fails.
 - If Cua Driver crashes inside a desktop, start a new one with `down` and `up`.
 - If the Docker client is killed in the first moments of `up`, a container in state "Created" can stay behind. It uses no CPU or memory, `list` does not show it, and `docker rm` with its name removes it.

@@ -43,7 +43,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import IO, Annotated, Any, Literal, NamedTuple, cast, get_args, get_origin
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
 WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
 # An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
@@ -440,27 +440,64 @@ def in_order(state: dict[str, Any]) -> list[Row]:
     return out
 
 
+BORDER = 1, 20, 1, 5  # pixels that Openbox adds to a window on the left, above, on the right and below
+
+
+def lies_on(frame: list[float], window: dict[str, Any]) -> bool:
+    """Whether a window that an app describes is this one on the screen. Some apps count the border, and a maximised
+    window has less of it."""
+    left, top, right, bottom = BORDER
+    if not (0 <= frame[2] - window["width"] <= left + right and 0 <= frame[3] - window["height"] <= top + bottom):
+        return False
+    # GTK 4 tells sizes only: all of its windows are at 0,0.
+    return not any(frame[:2]) or 0 <= window["x"] - frame[0] <= left and 0 <= window["y"] - frame[1] <= top
+
+
 def tree(state: dict[str, Any]) -> list[Row]:
-    """The rows of one window or popup, without those of the app's other windows."""
+    """The rows of one window or popup, without those of the app's other windows. look adds these windows to the
+    driver's answer as others, what toplevels says of the app as described, and the window with the keyboard."""
     bounds, title = state["window_bounds"], clean(state.get("window_title", ""))
+    others, described = state.get("others", []), state.get("described", [])
     listed = in_order(state)
     elements = {e["element_index"]: e for e in state["elements"]}
 
     # The driver may answer with other windows of the same app: all of them, or only another one when this window
-    # has no tree (Electron's native file dialogs). Their controls are behind this window, so keep only its own.
-    def fits(frame: dict[str, Any] | None) -> bool:
-        if not frame:
+    # has no tree (Electron's native file dialogs). It does not say so. Their controls are behind this window, so leave
+    # out rows that surely belong to another window, and no others: an app can have names that differ from its titles,
+    # places in another scale, and the keyboard in a menu.
+    def elsewhere(name: str, frame: list[float] | None, active: bool | None = None) -> bool:
+        if name and name == title and all(clean(window["title"]) != title for window in others):
             return False
-        return bool(abs(frame["w"] - bounds["width"]) < 64 and abs(frame["h"] - bounds["height"]) < 64)
+        here = bool(frame and lies_on(frame, bounds))
+        there = [window["window_id"] for window in others if frame and lies_on(frame, window)]
+        if here != bool(there):
+            return not here
+        if state.get("keyboard") == state["window_id"]:  # then it is another window that does not have it
+            return active is False and any(active and lies_on(frame, bounds) for _, frame, active in described)
+        return active is True and state.get("keyboard") in there
+
+    def fits(frame: list[float] | None) -> bool:
+        return bool(frame and abs(frame[2] - bounds["width"]) < 64 and abs(frame[3] - bounds["height"]) < 64)
 
     starts = [i for i, row in enumerate(listed) if row.depth == 0]
-    blocks = [listed[a:b] for a, b in zip(starts, [*starts[1:], None])]
+    nameless = [frame for name, frame, _ in described if not name]
     if not starts:  # the entries of a popup, or a window without a name, which the driver leaves out
-        own = [listed]
+        own = [] if nameless and all(elsewhere("", frame) for frame in nameless) else [listed]
     elif "popup" in state:  # the app's window once more
         own = []
     else:
-        own = [b for b in blocks if title and b[0].name == title] or [b for b in blocks if fits(b[0].frame)]
+        blocks = [(listed[a:b], [f[key] for key in "xywh"] if (f := listed[a].frame) else None)
+                  for a, b in zip(starts, [*starts[1:], None])]
+        kept = []
+        for i, (block, frame) in enumerate(blocks):
+            alike = [other[0].name == block[0].name and place == frame for other, place in blocks]
+            active = [active for name, place, active in described if name == block[0].name and place == frame]
+            if not elsewhere(block[0].name, frame, active[sum(alike[:i])] if len(active) == sum(alike) else None):
+                kept.append((block, frame))
+        if all(block[0].name for block, _ in blocks) and any(lies_on(frame, bounds) for frame in nameless):
+            kept = blocks  # this window can be one without a row of its own, and its controls follow those of another
+        own = [block for block, _ in kept if title and block[0].name == title] or [
+            block for block, frame in kept if fits(frame)]
 
     def is_entry(index: int | None) -> bool:  # not by the depth: the driver leaves out containers without a name
         element = above = elements.get(index, {})
@@ -526,12 +563,16 @@ def with_popups(state: dict[str, Any], read: Callable[..., dict[str, Any]]
         right, bottom = box["x"] + box["width"], box["y"] + box["height"]
         return bool(box["x"] < WIDTH and box["y"] < HEIGHT and right > 0 and bottom > 0)
 
+    def contents(answer: dict[str, Any]) -> list[Any]:
+        return [(e["role"], e.get("label"), e.get("frame")) for e in answer["elements"]]
+
     popups = {p["window_id"]: p["bounds"] for p in state.get("popups", []) if in_view(p["bounds"])}
     for popup, box in popups.items():
         if not has_entries(box):  # the window itself lists the menus of its menu bar, and a menu its submenus
             with contextlib.suppress(Problem):  # it has closed meanwhile
                 answer = read(window_id=popup)
-                states[:0] = [answer] if "window_bounds" in answer else []
+                if "window_bounds" in answer and answer["elements"] and contents(answer) != contents(state):
+                    states.insert(0, answer)  # not the app's window once more, as for a popup without a tree
     # Without entries it is a tooltip, or a panel whose controls the window lists like its own.
     return states, [box for box in popups.values() if has_entries(box)]
 
@@ -553,6 +594,17 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
             return windows, chosen, [], f"Reading the controls failed, use the screenshot or try again: {problem}"
         if "window_bounds" not in state:
             continue  # it closed while the driver was reading it
+        state["others"] = [w for w in windows if w["pid"] == chosen["pid"] and w is not chosen]
+        answer = state["elements"] + state.get("observations", [])
+        only = [row.get("label", "") for row in answer if row["depth"] == 0] == [state.get("window_title", "")]
+        if state["others"] and answer and not only:  # rows that can be of another window
+            # xprop comes first: when X says who has the keyboard, the app has been told and knows it when it answers.
+            keyboard, described = inside(desktop, "sh", "-c", 'xprop -root _NET_ACTIVE_WINDOW; toplevels "$1"', "sh",
+                                         str(chosen["pid"])).decode().splitlines()
+            state["keyboard"] = int(keyboard.split()[-1], 0)  # 0x0 for none
+            state["described"] = [(clean(name), frame, active) for name, frame, active in json.loads(described)]
+            if not state["described"]:  # the app is busy, and without its answer nothing is evidence
+                state["others"] = []
         above = [w for w in windows[:windows.index(chosen)] if w["is_on_screen"]]
         if not chosen["is_on_screen"]:
             found = [(text, "") for text, _ in rows(state, [])]
