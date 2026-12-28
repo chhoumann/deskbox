@@ -28,7 +28,7 @@ def run(name: str) -> tuple[bool, int]:
 def main() -> None:
     suite = unittest.defaultTestLoader.loadTestsFromName(MODULE)
     # The largest first, because the longest class decides when the run ends.
-    classes = sorted((part for part in [*suite][1:] if part.countTestCases()), key=lambda part: -part.countTestCases())
+    classes = sorted((part for part in suite if part.countTestCases()), key=lambda part: -part.countTestCases())
     names = [type(next(iter(part))).__name__ for part in classes]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         results = dict(zip(names, pool.map(run, names)))

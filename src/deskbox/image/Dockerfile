@@ -51,7 +51,7 @@ RUN mkdir -p /opt/novnc /opt/websockify \
  `# Without capabilities or setuid, a writable passwd file gives nobody more rights.` \
  && userdel --remove ubuntu 2>/dev/null && chmod 666 /etc/passwd
 
-LABEL temporary=1
+RUN touch /usr/share/doc/temporary
 COPY --chmod=755 desktop presskey grab lifeline /usr/local/bin/
 
 # Everything else in the image carries its own licence files. The archive of Cua Driver does not.
