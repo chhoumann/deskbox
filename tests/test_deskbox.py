@@ -888,7 +888,9 @@ class Screen(unittest.TestCase):
 
     def test_the_front_one_of_two_windows_in_one_place_keeps_its_controls(self):
         self.app("twins")
-        text = run("see", self.desktop, "--wait", "Second")
+        text = ""
+        while len(re.findall("^[0-9]+ 'twins'", text, re.M)) < 2:
+            text = run("see", self.desktop)
         self.assertNotIn('push button "First"', text, "it is in the window behind")
         run("click", self.desktop, *re.search(r'combo box "pick".* @ (\d+) (\d+)', text).groups())
         text = run("see", self.desktop, "--wait", "entry")

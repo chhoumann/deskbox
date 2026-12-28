@@ -601,6 +601,7 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
         answer = state["elements"] + state.get("observations", [])
         only = [row.get("label", "") for row in answer if row["depth"] == 0] == [state.get("window_title", "")]
         if state["others"] and answer and not only:  # rows that can be of another window
+            # xprop comes first: when X says who has the keyboard, the app has been told and knows it when it answers.
             keyboard, described = inside(desktop, "sh", "-c", 'xprop -root _NET_ACTIVE_WINDOW; toplevels "$1"', "sh",
                                          str(chosen["pid"])).decode().splitlines()
             state["keyboard"] = int(keyboard.split()[-1], 0)  # 0x0 for none
