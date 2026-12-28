@@ -1,0 +1,20 @@
+{
+ "kettle": {
+  "tall": 597,
+  "centre": 487.5,
+  "low": 854,
+  "base": 412.0
+ },
+ "lamp": {
+  "tall": 791,
+  "centre": 471.5,
+  "low": 934,
+  "base": 399.0
+ },
+ "radio": {
+  "tall": 569,
+  "centre": 436.5,
+  "low": 811,
+  "base": 439.0
+ }
+}

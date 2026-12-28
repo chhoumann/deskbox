@@ -252,6 +252,8 @@ python3 -m tests.side_by_side    # about two minutes, with real desktops
 
 `./deskbox` runs the checkout. The tests remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to the image needs a new build under the same tag.
 
+[bench](bench/README.md) measures what an agent gets done on a desktop, with six long tasks in real programs, and compares versions of deskbox.
+
 To update the software in the image, change its pinned lines in [the Dockerfile](src/deskbox/image/Dockerfile) and the [third-party notices](src/deskbox/image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.
 
 To release, raise `VERSION` in [cli.py](src/deskbox/cli.py) and the version in this file, then push the tag `vVERSION`. A workflow tests the image and publishes it. GitHub keeps a new package private, so after the first release, make it public by hand in the package settings, or `up` cannot download it.

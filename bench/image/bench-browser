@@ -1,0 +1,5 @@
+#!/bin/sh
+# bench-browser ADDRESS: a normal browser window with tabs and an address bar, for a task in a web page.
+exec /opt/chrome/chrome --no-sandbox --test-type --disable-infobars --use-angle=gl --ignore-gpu-blocklist --no-first-run --no-default-browser-check \
+  --disable-background-networking --disable-component-update --password-store=basic --force-renderer-accessibility \
+  --window-size=1280,800 --window-position=0,0 "$1"

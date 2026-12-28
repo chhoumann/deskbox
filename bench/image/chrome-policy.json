@@ -1,0 +1,7 @@
+{"DeveloperToolsAvailability": 2,
+ "URLBlocklist": ["*", "javascript:*", "view-source:*", "file://*", "chrome://*", "devtools://*", "data:*", "blob:*"],
+ "URLAllowlist": ["http://127.0.0.1:8000/app/"],
+ "DownloadDirectory": "/home/agent/Downloads", "PrintingEnabled": false, "ExtensionInstallBlocklist": ["*"],
+ "BookmarkBarEnabled": false, "EditBookmarksEnabled": false, "IncognitoModeAvailability": 1, "BrowserAddPersonEnabled": false,
+ "PasswordManagerEnabled": false, "TranslateEnabled": false, "BrowserSignin": 0, "DefaultBrowserSettingEnabled": false,
+ "SearchSuggestEnabled": false, "DefaultSearchProviderEnabled": false}

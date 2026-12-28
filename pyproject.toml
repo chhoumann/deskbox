@@ -28,8 +28,9 @@ extension = { "" = "python" }
 
 [tool.ruff.lint]
 select = ["E", "F", "B", "W"]
+per-file-ignores = { "bench/t*/*" = ["E501", "E731"] } # the texts of the tasks are long lines
 ignore = ["B006", "B905"] # list defaults are the interface and never changed; zip lengths are equal by construction
 
 [tool.mypy]
 strict = true
-files = ["src", "scripts/cua-notices"]
+files = ["src", "scripts/cua-notices", "bench/*.py"]

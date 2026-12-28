@@ -1,0 +1,15 @@
+{
+ "name": "deskbox-020",
+ "deskbox": {"git": "68f217678b09e2fc5fb318529ddd9bf585dd7384"},
+ "about": "The desktop is running and the apps are open. Pass its id as `desktop`. `see` returns the open windows, the front window's controls with the x y to click, and a screenshot. It can wait for a text in a window title or a control, and find controls by their text. `click`, `drag`, `move` and `scroll` take x y in pixels of the 1280x800 screen, `type` and `key` go to the window that has the keyboard, and `focus` brings a window to the front. Actions report that input was sent, and `see` shows what it did.",
+ "tools": {
+  "see": {"hide": ["save"], "actions": 0},
+  "click": {},
+  "type": {},
+  "key": {},
+  "scroll": {},
+  "drag": {},
+  "move": {},
+  "focus": {}
+ }
+}
