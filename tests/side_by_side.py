@@ -10,12 +10,12 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-MODULE = "tests.test_deskbox"
+from tests import test_deskbox
 
 
 def run(name: str) -> tuple[bool, int]:
     """Whether all tests of the class passed, and how many ran."""
-    tests = subprocess.Popen([sys.executable, "-m", "unittest", "-v", f"{MODULE}.{name}"],
+    tests = subprocess.Popen([sys.executable, "-m", "unittest", "-v", f"{test_deskbox.__name__}.{name}"],
                              stderr=subprocess.PIPE, text=True)
     ran = 0
     for line in tests.stderr:
@@ -26,7 +26,7 @@ def run(name: str) -> tuple[bool, int]:
 
 
 def main() -> None:
-    suite = unittest.defaultTestLoader.loadTestsFromName(MODULE)
+    suite = unittest.defaultTestLoader.loadTestsFromModule(test_deskbox)
     # The largest first, because the longest class decides when the run ends.
     classes = sorted((part for part in suite if part.countTestCases()), key=lambda part: -part.countTestCases())
     names = [type(next(iter(part))).__name__ for part in classes]
@@ -35,7 +35,7 @@ def main() -> None:
     ran, expected = sum(count for _, count in results.values()), suite.countTestCases()
     failed = [name for name, (passed, _) in results.items() if not passed]
     print(f"Ran {ran} of {expected} tests in {len(results)} classes. Failed: {', '.join(failed) or 'none'}")
-    sys.exit(bool(failed) or ran != expected)
+    sys.exit(bool(failed) or ran != expected or not ran)
 
 
 if __name__ == "__main__":
