@@ -234,8 +234,7 @@ deskbox keeps an app you are testing away from your files, your screen and other
 
 - A window with more than about 5000 controls, such as a spreadsheet, is not listed completely. `see` says so.
 - The context menus of Qt and GTK 4 apps expose no entries. Click them by pixel.
-- When two windows of one app lie in the same place, such as maximised ones, and nothing tells whose the controls are, `see` lists those of both. This happens while a menu is open, or if the windows have no title.
-- If a GTK 3 app has a window without a title in nearly the same place as another one, `see` can list its controls with those of the other.
+- It is not always clear which window of an app the controls belong to. `see` can then list those of another window or of both, or miss some. This concerns windows in nearly the same place while a menu is open, or if one has no title or no controls of its own, and an app that is busy, scales itself or moves its window at that moment. Use the screenshot there, or look again when the app is at rest.
 - `exec` output and saved recordings are read into host memory without a size limit. `exec` returns text only and exits with 1 when the command fails.
 - If Cua Driver crashes inside a desktop, start a new one with `down` and `up`.
 - If the Docker client is killed in the first moments of `up`, a container in state "Created" can stay behind. It uses no CPU or memory, `list` does not show it, and `docker rm` with its name removes it.

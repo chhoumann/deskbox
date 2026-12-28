@@ -395,14 +395,6 @@ class Pure(unittest.TestCase):
                     self.assertEqual(self.listed_for_each(windows, described, lambda _, rows=rows: rows),
                                      [["First", "Second"]] * 2, "nothing tells whose they are, so they stay")
 
-    def test_a_window_whose_title_names_another_one_does_not_get_the_rows_of_that(self):
-        """Chromium with a page that did not load, over another window."""
-        place = (0, 0, 1280, 800)
-        names = ("One", "Two - Network error")
-        described = [[name, place, False] for name in names]
-        self.assertEqual(self.listed_for_each([("Two", *place), ("One", *place)], described,
-                                              lambda _: self.both(*names)), [["Second"], ["First"]])
-
     def test_the_front_window_keeps_its_rows_when_nothing_tells_whose_they_are(self):
         button = [(4, i, "push button", name, (310, 250 + 40 * i, 90, 30), None)
                   for i, name in enumerate(("First", "Second"))]
@@ -413,7 +405,10 @@ class Pure(unittest.TestCase):
                  [["", (300, 200, 502, 325), False], ["", (300, 200, 502, 325), True]], button),
                 ("one without a name, whose rows follow those of another", ("app.py", "Doc"), (front, near),
                  [["Doc", (320, 220, 502, 325), False], ["", (300, 200, 502, 325), True]], [doc, *button]),
-                ("toplevels got no answer", ("app.py", "app.py"), (front, near), [], button)):
+                ("a busy app gave toplevels no answer", ("app.py", "app.py"), (front, near), [], button),
+                ("the same over one with a title", ("app.py", "Doc"), (near, near), [], [doc, *button]),
+                ("the app calls it like the other one", ("Two", "Doc"), (near, near),
+                 [["Doc", doc[4], False]], [doc, *button])):
             with self.subTest(name):
                 windows = [(title, *place) for title, place in zip(titles, places)]
                 self.assertEqual(self.listed_for_each(windows, described, lambda _, rows=rows: rows)[0],

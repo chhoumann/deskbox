@@ -466,15 +466,12 @@ def tree(state: dict[str, Any]) -> list[Row]:
     # out rows that surely belong to another window, and no others: an app can have names that differ from its titles,
     # places in another scale, and the keyboard in a menu.
     def elsewhere(name: str, frame: list[float] | None, active: bool | None = None) -> bool:
-        titles = [clean(window["title"]) for window in others]
-        if name and name == title and title not in titles:
+        if name and name == title and all(clean(window["title"]) != title for window in others):
             return False
         here = bool(frame and lies_on(frame, bounds))
         there = [window["window_id"] for window in others if frame and lies_on(frame, window)]
         if here != bool(there):
             return not here
-        if name and name != title and name in titles:
-            return True
         if state.get("keyboard") == state["window_id"]:  # then it is another window that does not have it
             return active is False and any(active and lies_on(frame, bounds) for _, frame, active in described)
         return active is True and state.get("keyboard") in there
