@@ -1,7 +1,7 @@
 ---
 name: deskbox
 description: Drive Linux desktop GUI apps (Electron, GTK, Qt, OpenGL), native file dialogs, or WebGL canvases with real mouse and keyboard input in a private X11 Docker container using the deskbox CLI or MCP server. Use when testing or automating desktop GUI apps; not for ordinary web pages (use a browser automation tool instead).
-compatibility: Requires Docker and the deskbox CLI on x86_64 Linux.
+compatibility: Requires Docker (at least 4 CPUs) and the deskbox CLI on x86_64 or arm64 Linux.
 ---
 
 # Deskbox
@@ -116,4 +116,4 @@ Use `FROM deskbox:<version>` if you built the base image locally.
 ## Limits
 
 - **Lifetime:** A CLI desktop ends 30 minutes after its last `deskbox` command. A running `exec` or a connected viewer keeps it alive; a recording does not. Everything inside is lost on exit, so save what you need first.
-- **Environment:** X11 only (Wayland-only apps will not run), one 1280x800 screen, software rendering, no GPU, no sound, x86_64 Linux hosts only, 4 GB RAM and 4 CPUs per desktop.
+- **Environment:** X11 only (Wayland-only apps will not run), one 1280x800 screen, software rendering, no GPU, no sound, x86_64 or arm64 Linux hosts only, 4 GB RAM and 4 CPUs per desktop.
