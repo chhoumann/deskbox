@@ -168,6 +168,17 @@ class Stopping(unittest.TestCase):
                 self.assertIn("The same command goes on from here.", child.stdout.read())
                 child.stdout.close()
 
+    def test_a_signal_during_a_print_ends_it_too(self) -> None:
+        """Such as a second signal, while the first is being answered."""
+        code = ("import io, signal, sys; sys.path.insert(0, sys.argv[1]); import run\n"
+                "class Screen(io.RawIOBase):\n"
+                "    def writable(self): return True\n"
+                "    def write(self, _): signal.raise_signal(signal.SIGTERM)\n"
+                "run.end_at_a_signal(); sys.stdout = io.TextIOWrapper(io.BufferedWriter(Screen())); print('x', flush=True)")
+        ended = subprocess.run([sys.executable, "-c", code, str(BENCH)], capture_output=True, text=True)
+        self.assertEqual((ended.returncode, ended.stdout.strip()),
+                         (128 + signal.SIGTERM, "Stopped. The same command goes on from here."), ended.stderr[-300:])
+
 
 class AfterTheTrials(unittest.TestCase):
     def test_what_fails_there_is_named_and_stops_nothing(self) -> None:

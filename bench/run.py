@@ -64,7 +64,8 @@ def end_at_a_signal() -> None:
     """Ctrl+C and SIGTERM end this process at once, in whatever it is. Its desktops and Claude Code end with it."""
 
     def end(number: int, _: object) -> None:
-        print("\nStopped. The same command goes on from here.", flush=True)
+        # Not with print, which fails if the signal came during another print.
+        os.write(1, b"\nStopped. The same command goes on from here.\n")
         os._exit(128 + number)
 
     for number in (signal.SIGINT, signal.SIGTERM):
