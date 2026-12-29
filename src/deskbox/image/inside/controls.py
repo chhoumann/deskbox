@@ -222,7 +222,7 @@ def with_popups(state: dict[str, Any], read: Callable[..., dict[str, Any]]
 def accessible(*arguments: str | int) -> Any:
     """What accessible.py prints. It is a program of its own, because its library remembers old answers of the apps."""
     program = Path(__file__).with_name("accessible.py")
-    return json.loads(driver.output_of(sys.executable, str(program), *map(str, arguments)))
+    return json.loads(driver.output_of(sys.executable, "-sE", str(program), *map(str, arguments)))
 
 
 def look(window: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[tuple[str, str]], str]:

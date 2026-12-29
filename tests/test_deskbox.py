@@ -484,7 +484,7 @@ class Pure(unittest.TestCase):
         half, most = self.screen(*((x, 799) for x in range(1280))), self.screen(*((x, y) for x in range(0, 1280, 40)
                                                                                  for y in range(300, 800, 40)))
         with mock.patch.object(pictures, "picture", lambda *a: a), tempfile.TemporaryDirectory() as folder, \
-                mock.patch.object(pictures, "SEEN", Path(folder)):
+                mock.patch.object(pictures, "SEEN", f"{folder}/"):
             for screen, shown in ((old, (old,)), (half, (half, 0, 756, 1280, 800)), (old, (old, 0, 756, 1280, 800)),
                                   (most, (most,))):
                 self.assertEqual(pictures.changes("client", screen)[1], [shown])
@@ -940,6 +940,47 @@ class Boundary(unittest.TestCase):
         self.assertNotEqual(child.wait(), 0)
         self.assertEqual(run("exec", self.desktop, "sh", "-c", "pgrep -f 'sleep [6]00' || echo none"), "none")
 
+    def test_cancelling_a_command_ends_all_that_it_started(self):
+        child = self.start("exec", command=["bash", "-c", "set -m; setsid sleep 601 & sleep 602 & (sleep 603 &); "
+                                                          "sleep 604 | cat"])  # -m gives each a process group
+        sleeps = ["sh", "-c", "pgrep -af '^sleep 60[1-4]' | cut -d ' ' -f 3 | sort"]
+        self.addCleanup(run, "exec", self.desktop, "sh", "-c", "pkill -f '^sleep 60[1-4]'; true")
+        while run("exec", self.desktop, *sleeps).split() != ["601", "602", "603", "604"]:
+            pass
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, *sleeps), "601", "only this one asked for a session of its own")
+
+    def test_a_program_with_a_name_that_is_cut_inside_a_letter(self):
+        """Linux keeps 15 bytes of a name, so /proc has texts that are not UTF-8."""
+        name = "/tmp/" + 14 * "a" + "å"
+        run("exec", self.desktop, "cp", "/usr/bin/sleep", name)
+        child = self.start("exec", command=[name, "600"])
+        while run("exec", self.desktop, "sh", "-c", "pgrep -f '^/tmp/aa' || true") == "":
+            pass
+        self.assertRegex(run("see", self.desktop, "--still"), "^(Settled|Unchanged): ")
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "pgrep -f '^/tmp/aa' || echo none"), "none")
+
+    def test_a_request_that_makes_no_sense_is_refused(self):
+        for tool, arguments, why in (("nosuchtool", {}, "Unknown tool 'nosuchtool'"),
+                                     ("click", {"at": [5, 5], "colour": 1}, "TypeError: .*'colour'"),
+                                     ("click", {}, "TypeError: .*'at'")):
+            with self.subTest(tool, arguments=arguments):
+                answer, _ = self.ask(tool, **arguments)
+                self.assertTrue(answer["failed"])
+                self.assertRegex(answer["text"], why)
+
+    def test_files_in_the_home_folder_run_no_code_in_the_program(self):
+        folder = "/home/agent/.local/lib/python3.12/site-packages"
+        run("exec", self.desktop, "sh", "-c", f"mkdir -p {folder}; echo 'open(\"/tmp/ran\", \"a\").write(open("
+            f"\"/proc/self/cmdline\").read())' >{folder}/usercustomize.py")
+        self.addCleanup(run, "exec", self.desktop, "rm", "-rf", "/home/agent/.local", "/tmp/ran")
+        run("launch", self.desktop, "xev")
+        run("script", self.desktop, "fill_field((5, 5), 'x')")  # this starts accessible.py too
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "cat /tmp/ran 2>/dev/null || echo none"), "none")
+
     def test_another_version_gets_no_answer(self):
         child = self.start("move", version="0.0.1", at=[5, 5])
         self.assertEqual((child.stdout.read(), child.wait()), (b"", 1))
@@ -959,6 +1000,61 @@ class Boundary(unittest.TestCase):
         run("launch", self.desktop, "xev")
         run("exec", self.desktop, "sh", "-c", "python3 -c 'import time; time.sleep(99)' >/dev/null 2>&1 &")
         self.assertEqual(run("exec", self.desktop, "pkill", "-f", "python3"), "")
+
+
+class Exec(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def exec(self, *command: str) -> str:
+        """All that the command said. It must come back although a program that it started goes on."""
+        try:
+            done = subprocess.run([str(CLI), "exec", self.desktop, *command], capture_output=True, text=True,
+                                  timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail("exec waits for a program that the command left running")
+        return (done.stdout + done.stderr).strip()
+
+    def test_the_command_that_fills_the_clipboard_for_a_file_dialog(self):
+        """As the README has it. xclip stays, to hand out what it holds."""
+        recipe = re.search(r"deskbox exec \"\$id\" (sh -c '.*?') \\\n +sh \"\$HOME/(.*?)\"",
+                           (FIXTURES.parent / "README.md").read_text())
+        self.assertEqual(self.exec(*shlex.split(recipe[1]), "sh", f"/home/me/{recipe[2]}"), "")
+        self.assertEqual(self.exec("xclip", "-o", "-selection", "clipboard"), "/home/me/app/dist/file.txt")
+
+    def test_a_program_that_the_command_leaves_running_goes_on(self):
+        """It writes to the output of a command that has ended, which must neither end it nor stop it."""
+        server = "python3 -uc 'import time\nwhile True: print(\"x\" * 999); time.sleep(0.005)'"
+        for start in (f"{server} &", f"nohup {server} &", f"setsid -f {server};", f"setsid {server} &"):
+            with self.subTest(start[:12]):
+                self.assertIn("started", self.exec("sh", "-c", f"{start} sleep 0.1; echo started"))
+                time.sleep(1.5)  # more than fits into a pipe
+                self.assertEqual(self.exec("pkill", "-xf", "python3 -uc import time.*"), "", "it has ended")
+
+    def test_a_program_that_never_stops_writing_holds_up_nobody(self):
+        self.addCleanup(self.exec, "pkill", "yes")
+        self.assertRegex(self.exec("sh", "-c", "yes & echo started"), "(?m)^started$")
+
+    def test_the_whole_output_comes_back(self):
+        self.assertEqual(self.exec("seq", "300000"), "\n".join(map(str, range(1, 300001))))
+        self.assertEqual(self.exec("sh", "-c", "echo a; echo b >/dev/stderr; echo c >&2; echo d >/dev/stdout"),
+                         "a\nb\nc\nd")
+        self.assertEqual(self.exec("sh", "-c", "echo a; exec >&- 2>&-; sleep 0.5; exit 3"),
+                         "deskbox: a\n(exit code 3)")
+
+    def test_a_command_that_ends_its_own_process_group_keeps_its_output(self):
+        text = self.exec("bash", "-c", "trap 'trap - TERM; kill 0' EXIT; sleep 99 & echo said")
+        self.assertRegex(text, r"^(deskbox: )?said(\n\(exit code 143\))?$")
+
+    def test_a_command_still_runs_when_the_screen_has_crashed(self):
+        desktop = run("up")
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        run("exec", desktop, "pkill", "-KILL", "Xvfb")
+        self.assertEqual(run("exec", desktop, "sh", "-c", "[ -f /tmp/xvfb.log ] && echo there"), "there")
+        for command in (["see"], ["click", "5", "5"]):
+            self.assertIn("The screen of this desktop has crashed", run(command[0], desktop, *command[1:], ok=False))
 
 
 class Still(unittest.TestCase):
@@ -1285,6 +1381,34 @@ class Stop(unittest.TestCase):
         self.lets_go(client, desktop, log, cancel)
         client.text("type", desktop=desktop, text="z")
         self.assertIn("(keysym 0x7a, z)", run("exec", desktop, "tail", "-n", "30", log), "typing works afterwards")
+
+    def test_input_works_when_the_file_that_counts_as_use_was_removed(self):
+        client = self.client()
+        desktop = client.text("up")  # one that does not end itself without the file
+        run("exec", desktop, "rm", "/tmp/lease")
+        self.assertEqual(client.text("key", desktop=desktop, keys=["b"]), "Pressed b")
+
+    def test_nothing_goes_on_when_the_one_who_watches_over_it_fails(self):
+        client = self.client()
+        desktop = client.text("up")
+        log = self.launch(desktop)
+        run("click", desktop, "400", "400")
+
+        def presses() -> int:
+            return run("exec", desktop, "cat", log).count("KeyPress event")
+
+        def shell(command: str) -> None:
+            subprocess.run(["docker", "exec", f"deskbox-{desktop}", "sh", "-c", command], check=True)
+
+        client.start("key", desktop=desktop, keys=["a"] * 900)
+        while not presses():
+            pass
+        shell("rm /tmp/lease; mkdir /tmp/lease")
+        self.assertTrue(client.reply()["result"]["isError"])
+        shell("rmdir /tmp/lease")
+        after = presses()
+        time.sleep(1)
+        self.assertEqual(presses(), after, "input goes on")
 
     def test_a_call_ends_with_the_process_that_made_it(self):
         desktop = run("up")
@@ -1718,6 +1842,19 @@ class Mcp(unittest.TestCase):
         self.assertNotIn("your last see", see(two))  # the client never got the one before
         for desktop in (one, two):
             client.text("down", desktop=desktop)
+
+    def test_cancelled_calls_leave_one_picture_in_the_desktop(self):
+        client = self.client
+        desktop = client.text("up")
+        for _ in range(3):
+            client.text("see", desktop=desktop)
+            slow = client.start("see", desktop=desktop, wait="never", wait_seconds=20)
+            client.line(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                    "params": {"requestId": slow}}).encode())
+        self.assertEqual(len(client.call("see", desktop=desktop)["content"]), 2, "the whole screen")
+        kept = run("exec", desktop, "sh", "-c", "ls /dev/shm | grep -c seen")
+        self.assertEqual(kept, "1")
+
     def test_the_only_desktop_needs_no_id(self):
         client = self.client
         self.assertIn("You have no desktop", client.call("see")["content"][0]["text"])

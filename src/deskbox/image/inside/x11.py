@@ -2,6 +2,7 @@
 import ctypes
 import math
 import os
+import sys
 import time
 
 from answer import Problem
@@ -49,6 +50,8 @@ def connect() -> None:
     x11.XGetImage.restype = ctypes.POINTER(Image)
     x11.XDefaultRootWindow.restype = x11.XStringToKeysym.restype = x11.XkbKeycodeToKeysym.restype = ctypes.c_ulong
     display = ctypes.c_void_p(x11.XOpenDisplay(None))
+    if not display:
+        sys.exit("The screen of this desktop has crashed. /tmp/xvfb.log can say why. Start a new one with: deskbox up")
     root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
 
 

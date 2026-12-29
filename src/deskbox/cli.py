@@ -56,8 +56,8 @@ class Problem(Exception):
 # ------------------------------------------------------------------ containers
 
 mcp_owned: dict[str, subprocess.Popen[bytes]] = {}  # desktops held by this MCP connection
-# The name by which each desktop knows this MCP client. Under it the desktop keeps the last screen that the client saw.
-known_as: dict[str, str] = {}
+CLIENT = secrets.token_hex(4)  # the name under which a desktop keeps the last screen that this MCP client saw
+lost: set[str] = set()  # the desktops whose last answer the client never got
 
 
 def docker(*args: str) -> bytes:
@@ -82,9 +82,10 @@ def gone(desktop: str) -> Problem:
 def ask(desktop: str, tool: str, arguments: dict[str, Any], save: Path | None = None) -> dict[str, Any]:
     """Has the desktop do something and returns its answer. image/PROTOCOL.md describes both. The desktop stops at once
     when the client cancels the call or when this process dies, however it dies: both close the pipe."""
-    request = {"tool": tool, "arguments": arguments}
+    request: dict[str, Any] = {"tool": tool, "arguments": arguments}
     if server_mode:
-        request["client"] = known_as.setdefault(desktop, secrets.token_hex(4))
+        request |= {"client": CLIENT, "lost": desktop in lost}
+        lost.discard(desktop)
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             ["docker", "exec", "-i", f"deskbox-{desktop}", "inside", VERSION], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=errors) as child:
@@ -407,7 +408,7 @@ def down(desktop: Annotated[str, "Desktop id from up"]) -> str:
     if desktop not in running():
         raise gone(desktop)
     docker("rm", "--force", f"deskbox-{desktop}")
-    known_as.pop(desktop, None)
+    lost.discard(desktop)
     if child := mcp_owned.pop(desktop, None):
         child.wait()
     return f"Removed {desktop}"
@@ -574,7 +575,7 @@ def mcp() -> None:
         if request not in cancellation.asked:
             answer(request, result=result)
         else:  # the client never got this picture
-            known_as.pop(str(arguments.get("desktop", "")), None)
+            lost.add(str(arguments.get("desktop", "")))
 
     def handle(message: dict[str, Any]) -> None:
         method, params, request = message.get("method"), message.get("params") or {}, message.get("id")
