@@ -430,7 +430,8 @@ def workspaces(p: dict[str, Any]) -> dict[str, Any]:
     ]
     r.shuffle(good)
     others_ = [q for q in requests if q not in good and by_id[q["user"]]["department"] != p["hold"]]
-    for q, fault in zip([*good[:5], *r.sample(others_, 1)], ["signed", "account", "days", "role", "account", "signed"]):
+    also = r.sample(others_, min(1, len(others_)))  # on a few seeds every request is a good one
+    for q, fault in zip([*good[:5], *also], ["signed", "account", "days", "role", "account", "signed"]):
         form = q["form"]
         if fault == "signed":
             form["signed"] = False
@@ -1218,6 +1219,8 @@ def solve(p: dict[str, Any], d: Driver) -> None:
 
 def wrong(p: dict[str, Any]) -> dict[str, Any]:
     live = f"{p['company']} Production"
+    old = workspaces(p)[live]
+    no_mfa = any(decision(p, old, request)[1] == "NO-MFA" for request in old["requests"])
 
     def state(change: Any) -> Any:
         def damage(end: Path) -> None:
@@ -1264,7 +1267,7 @@ def wrong(p: dict[str, Any]) -> dict[str, Any]:
         "one account was forgotten": state(one_forgotten),
         "a service account was suspended": state(service_too),
         "the role went to somebody with the same name": state(twin),
-        "a request without two-step sign-in was approved": state(one_request),
+        "a request without two-step sign-in was approved": state(one_request) if no_mfa else None,
         "the colleague's change was overwritten": state(lost_change),
         "one permission is missing": state(permission),
         "keepDays was changed in one rule too many": state(rule),

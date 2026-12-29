@@ -7,14 +7,17 @@ a formula. No Docker and no model.
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.dont_write_bytecode = True
 
 import grade  # noqa: E402
+import prove  # noqa: E402
 import run  # noqa: E402
 
 tasks = run.load_tasks("all")
@@ -37,6 +40,60 @@ class Tasks(unittest.TestCase):
                 graded = grade.grade(one, run.judge(one, params, Path(empty)), [])
                 self.assertEqual(graded["grade"], "Fail")
                 self.assertLess(graded["score"], 0.2)
+
+
+class Console(unittest.TestCase):
+    def test_a_seed_on_which_every_request_is_a_good_one_can_be_set_up(self) -> None:
+        console = tasks["console"]
+        for seed in (72, 232):
+            with self.subTest(seed):
+                p = console.params(seed)
+                self.assertTrue(console.prompt(p))
+                live = console.workspaces(p)[f"{p['company']} Production"]
+                codes = [console.decision(p, live, request)[1] for request in live["requests"]]
+                self.assertEqual((codes.count("NOT-SIGNED"), codes.count("FORM-DIFFERS")), (1, 4))
+
+    def test_a_wrong_state_is_left_out_only_where_the_seed_has_no_such_case(self) -> None:
+        for seed, left_out in ((1, []), (41, []), (211, ["a request without two-step sign-in was approved"])):
+            with self.subTest(seed):
+                wrong = tasks["console"].wrong(tasks["console"].params(seed))
+                self.assertEqual([label for label, damage in wrong.items() if damage is None], left_out)
+
+
+class Proof(unittest.TestCase):
+    def prove(self, wrong: dict[str, Any]) -> dict[str, Any]:
+        """A made-up task whose end state is one file. Right is "right", and a wrong state writes what it is given."""
+        made_up = types.SimpleNamespace(
+            PARTS=("A",), RESULTS={}, params=lambda seed: {}, setup=lambda p, box: None, solve=lambda p, d: None,
+            wrong=lambda p: wrong)
+
+        def save(task: Any, p: Any, box: Any, end: Path) -> None:
+            end.mkdir()
+            (end / "file").write_text("right" if end.name == "solved" else "")
+
+        def judge(task: Any, p: Any, end: Path) -> list[dict[str, Any]]:
+            return [{"check": "A: x", "ok": (end / "file").read_text() == "right", "detail": ""}]
+
+        with (tempfile.TemporaryDirectory(prefix="bench-test-") as folder, mock.patch.object(prove, "Box"),
+              mock.patch.object(prove, "Driver"), mock.patch.object(prove.run, "save", save),
+              mock.patch.object(prove.run, "judge", judge), mock.patch.object(prove.breach, "foreign", lambda *_: [])):
+            return prove.prove("x", made_up, 1, None, Path(folder) / "x")  # type: ignore[no-any-return]
+
+    def test_a_wrong_state_that_a_seed_does_not_have_is_named_and_counts_for_nothing(self) -> None:
+        def writes(text: str) -> Any:
+            return lambda end: (end / "file").write_text(text)
+
+        def broken(end: Path) -> None:
+            raise StopIteration
+
+        three = {name: writes("wrong") for name in "abc"}
+        row = self.prove({**three, "d": None})
+        self.assertEqual((row["ok"], row["driver_error"], len(row["wrong"]), row["not_in_this_seed"]), (True, "", 3, ["d"]))
+        for name, wrong in {"only two are left": {"a": three["a"], "b": three["b"], "c": None},
+                            "one is not caught": {**three, "d": writes("right"), "e": None},
+                            "one cannot be made": {**three, "d": broken, "e": None}}.items():
+            with self.subTest(name):
+                self.assertFalse(self.prove(wrong)["ok"])
 
 
 class Photos(unittest.TestCase):

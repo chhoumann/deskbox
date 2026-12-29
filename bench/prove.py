@@ -61,10 +61,14 @@ def prove(name: str, task: Any, seed: int, arm: Any, folder: Path) -> dict[str, 
     row = {"task": name, "seed": seed, "driver_seconds": round(seconds, 1), "driver_error": trouble,
            "start_fails": not graded(folder / "start")["pass"],
            # Real input through the real programs must not look like a way around them.
-           "breaches": breach.foreign(folder / "solved", task), "driver_failed_checks": solved["failed"], "wrong": {}}
+           "breaches": breach.foreign(folder / "solved", task), "driver_failed_checks": solved["failed"], "wrong": {},
+           "not_in_this_seed": []}
     row["driver_passes"] = solved["pass"] and not trouble and not row["breaches"]
     # Damage to a state that is wrong already would prove nothing.
     for label, damage in task.wrong(params).items() if row["driver_passes"] else []:
+        if damage is None:
+            row["not_in_this_seed"].append(label)
+            continue
         copy = folder / "wrong"
         shutil.copytree(folder / "solved", copy, symlinks=True)
         try:
@@ -103,6 +107,8 @@ def main() -> None:
                 print(f"    {c['check']}: {c['detail']}")
             for label in missed:
                 print(f"    NOT CAUGHT: {label}")
+            for label in row["not_in_this_seed"]:
+                print(f"    not tried, because this seed has no such case: {label}")
             print("".join(f"    {line}\n" for line in row["driver_error"].splitlines()), end="", flush=True)
     sys.exit(bool(bad))
 

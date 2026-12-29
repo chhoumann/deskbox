@@ -8,7 +8,8 @@ A task file task_NAME.py defines
   collect(p, box)            optional: turns app state into files after the agent has stopped
   verify(p, end, check)      end is the saved copy of / (home/agent and var/bench); check(name, ok, detail)
   solve(p, driver)           does the task through real input only
-  wrong(p)                   {label: damage(end)}, at least three plausible wrong end states, made from a solved one
+  wrong(p)                   {label: damage(end)}, at least three plausible wrong end states, made from a solved one.
+                             None in place of damage says that this seed has nothing that could go wrong in this way
   RESULTS                    {path of a result file: the program that must have written it}, with the names of PROGRAMS
                              in breach.py. A file in the home folder written by any other program is a way around
   PROGRAMS                   optional, names of more programs that may write files in the home folder
