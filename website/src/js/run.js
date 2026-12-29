@@ -1,4 +1,4 @@
-// Every call of one benchmark run: Inkscape, seed 42, deskbox 0.4.0. Generated from its log.
+// Every call of one benchmark run: Inkscape, seed 42, with diffs + scripts. Generated from its log.
 // [second of the run, seconds it took, tool, first 90 characters of the arguments]
 /** @type {[number, number, string, string][]} */
 export const calls = [
