@@ -27,17 +27,13 @@ A script runs these commands, not a live agent. Every command and result is real
 
 ## Quickstart
 
-You need Linux on x86_64 or arm64, Docker 25 or newer that your user can run, Python 3.10 or newer, and 1.5 GB of disk. Rootless Docker works in part, and other systems are not supported yet: see [Platforms](#platforms).
+You need Linux on x86_64 or arm64, Docker 25 or newer that your user can run, and 1.5 GB of disk. Rootless Docker works in part, and other systems are not supported yet: see [Platforms](#platforms).
 
-Install the `deskbox` command with one of these:
+The `deskbox` command is one file that needs nothing else. Build and install it with [Go](https://go.dev/dl/):
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.5.0
-pipx install git+https://github.com/chhoumann/deskbox@v0.5.0
-pip install git+https://github.com/chhoumann/deskbox@v0.5.0     # in a virtual environment
+CGO_ENABLED=0 go install github.com/chhoumann/deskbox@v0.5.0
 ```
-
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.5.0 deskbox --help`.
 
 ### From the shell
 
@@ -199,7 +195,7 @@ The container is the only thing that holds the desktop. When its main process en
 </picture>
 </p>
 
-`deskbox` has two halves. The command on your machine is one Python file without dependencies. It runs `docker` and serves the shell and MCP. Everything that reads or changes a desktop is done by a program in the image, with one `docker exec` for each action. That program calls [Cua Driver](https://github.com/trycua/cua), which reads the accessibility tree and sends real pointer and keyboard events. [PROTOCOL.md](src/deskbox/image/PROTOCOL.md) describes what the two halves say to each other. The rest are Ubuntu packages, among them Xvfb, Openbox, D-Bus, AT-SPI, ffmpeg and x11vnc, plus noVNC and websockify for the viewer.
+`deskbox` has two halves. The command on your machine is one Go program without dependencies. It runs `docker`, never the Docker socket, and serves the shell and MCP. Everything that reads or changes a desktop is done by a program in the image, with one `docker exec` for each action. That program calls [Cua Driver](https://github.com/trycua/cua), which reads the accessibility tree and sends real pointer and keyboard events. [PROTOCOL.md](image/PROTOCOL.md) describes what the two halves say to each other. The rest are Ubuntu packages, among them Xvfb, Openbox, D-Bus, AT-SPI, ffmpeg and x11vnc, plus noVNC and websockify for the viewer.
 
 Every download of the image is pinned: the base image by digest, Ubuntu packages by snapshot date, the others by SHA-256.
 
@@ -214,25 +210,17 @@ FROM ghcr.io/chhoumann/deskbox:0.5.0
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
-To build the deskbox image yourself, which takes a few minutes:
-
-```sh
-git clone --branch v0.5.0 https://github.com/chhoumann/deskbox && cd deskbox
-docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
-```
-
-Then use `FROM deskbox:0.5.0` in your own.
+To build the deskbox image yourself, run `deskbox build`, which takes a few minutes. The program has all files that this needs, so it needs no checkout. Then use `FROM deskbox:0.5.0` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
-
-An installed deskbox includes the build files too. If the download fails, `up` prints the command that builds from them.
 
 ## Platforms
 
 - **Linux on x86_64 and arm64.** The tests run on both for every change, on Ubuntu. The image has the same name on both, and Docker downloads the one for your processor. Your app has to be built for that processor too.
-- **At least 4 CPUs.** Docker refuses to start a desktop on a machine with fewer.
+- **At least 4 CPUs.** Docker refuses to start a desktop with fewer. If it runs in a virtual machine, that is what needs them.
 - **Rootless Docker** starts desktops, but there the user in the desktop is not you on the host: apps cannot write to `:rw` mounts, and cannot read folders that only you may read.
-- **macOS and Windows are not tested.** On macOS `view` cannot work as it is, because it uses socket options that only Linux has. deskbox itself needs a Unix system, so on Windows only WSL 2 is an option.
+- **macOS is not supported yet.** The program is built and its unit tests run there for every change, but nobody has started a desktop from it. Docker runs in a virtual machine there, and two things about that are known from its documentation. Colima gives it 2 CPUs unless told otherwise: `colima start --cpu 4 --memory 8`. And `--mount` can show only folders that the virtual machine shares, which is your home directory by default in Colima.
+- **Windows** is not supported. deskbox needs a Unix system, so only WSL 2 is an option, and it is not tested.
 
 ## Isolation and security
 
@@ -240,7 +228,7 @@ deskbox keeps an app you are testing away from your files, your screen and other
 
 - **Container:** no capabilities, `no-new-privileges`, Docker's default seccomp profile, its AppArmor profile where the host uses AppArmor, your own user id, 4 GB of memory, 4 CPUs.
 - **Scripts:** a script is checked before it runs and gets only the functions listed in its help. That limits what a mistaken script can do. The container is the boundary, for scripts as for apps, and a script can do what a person at the keyboard can.
-- **Mounts:** the container has no Docker socket and nothing of your home directory. `up` refuses to mount your home directory and its parents, `/tmp`, a socket, anything under `/proc`, `/sys`, `/dev` and `/run`, and system folders that the desktop needs itself, such as `/etc` and `/usr`. It accepts everything else, including folders with secrets such as `~/.ssh`, so mount only what the app needs. A socket inside a folder that you do mount can be used from inside, even without network.
+- **Mounts:** the container has no Docker socket and nothing of your home directory. `up` refuses to mount your home directory and its parents, `/tmp`, a socket, anything under `/proc`, `/sys`, `/dev` and `/run`, the system folders of macOS, and folders that the desktop needs itself, such as `/etc` and `/usr`. It accepts everything else, including folders with secrets such as `~/.ssh`, so mount only what the app needs. A socket inside a folder that you do mount can be used from inside, even without network.
 - **The mount check has a gap.** If another process replaces the folder with a link between the check and the start of the container, Docker mounts what the link points to. Do not mount a folder whose parent can be written to by something you do not trust, such as an app in a desktop with a `:rw` mount.
 - **`--network`** uses Docker's default bridge. Besides the internet it reaches other desktops with network, and services on the host that its firewall lets containers reach.
 - **The sandbox of Chromium and Electron is off** (`ELECTRON_DISABLE_SANDBOX=1`; pass `--no-sandbox` to Chrome or Chromium yourself). It needs user namespaces, which the container does not allow. The container is the boundary instead: a page that takes over the renderer gets what the app could already reach, meaning the mounted folders and, with `--network`, the internet. That is fine for testing your own apps. Do not browse untrusted sites with `--network` and a writable mount.
@@ -272,21 +260,24 @@ deskbox keeps an app you are testing away from your files, your screen and other
 
 ## Contributing
 
-Issues and pull requests are welcome. Please open an issue before a large change. The aim is to stay small, on both sides of [the boundary](src/deskbox/image/PROTOCOL.md), and without Python dependencies.
+Issues and pull requests are welcome. Please open an issue before a large change. The aim is to stay small, on both sides of [the boundary](image/PROTOCOL.md), and without dependencies.
 
 ```sh
 git clone https://github.com/chhoumann/deskbox && cd deskbox
-docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
-uvx ruff check && uvx mypy && uvx vulture
-python3 -m tests.side_by_side    # about two minutes, with real desktops
+CGO_ENABLED=0 go build && ./deskbox build
+golangci-lint run && go test -race ./...    # the program
+uvx ruff check && uvx mypy && uvx vulture   # the Python in the image
+python3 -m tests.side_by_side               # about three minutes, with real desktops
 ```
 
-`./deskbox` runs the checkout. The tests remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to anything in [the image](src/deskbox/image), which has most of the code, needs a new build under the same tag.
+You need Go, [golangci-lint](https://golangci-lint.run) and, for the Python, uv. The tests with real desktops use `./deskbox` as a user does, and remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to anything in [the image](image), which has most of the code, needs both builds again.
 
-To update the software in the image, change its pinned lines in [the Dockerfile](src/deskbox/image/Dockerfile) and the [third-party notices](src/deskbox/image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.
+Each command is defined once, in [commands.go](commands.go). The command line and the MCP tools both come from there.
 
-To release, raise `VERSION` in [cli.py](src/deskbox/cli.py) and the version in this file, then push the tag `vVERSION`. A workflow tests the image and publishes it. GitHub keeps a new package private, so after the first release, make it public by hand in the package settings, or `up` cannot download it.
+To update the software in the image, change its pinned lines in [the Dockerfile](image/Dockerfile) and the [third-party notices](image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.
+
+To release, raise `DESKBOX_VERSION` in [the Dockerfile](image/Dockerfile), where the program has its version from too, and the version in this file, then push the tag `vVERSION`. A workflow tests the image and publishes it. GitHub keeps a new package private, so after the first release, make it public by hand in the package settings, or `up` cannot download it.
 
 ## License
 
-[MIT](LICENSE). The software in the image has [its own licenses](src/deskbox/image/THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). The software in the image has [its own licenses](image/THIRD_PARTY_NOTICES.md).

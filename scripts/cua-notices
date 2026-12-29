@@ -2,7 +2,7 @@
 """Prints the license notices of the Rust crates in the Cua Driver binary, for the image.
 
     git clone --depth 1 --branch cua-driver-rs-vX.Y.Z https://github.com/trycua/cua
-    scripts/cua-notices cua/libs/cua-driver/rust/Cargo.toml >src/deskbox/image/cua-driver-crates.txt
+    scripts/cua-notices cua/libs/cua-driver/rust/Cargo.toml >image/cua-driver-crates.txt
 
 Needs cargo. The features are those of Cua's release workflow. It builds cua-driver and cua-driver-sdk together, which
 adds to the features of the crates they share. ROOT is cua-driver alone, because it depends on the SDK.

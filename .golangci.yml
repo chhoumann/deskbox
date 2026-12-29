@@ -30,6 +30,8 @@ linters:
       line-length: 120
     staticcheck:
       checks: [all]
+formatters:
+  enable: [gofmt]
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

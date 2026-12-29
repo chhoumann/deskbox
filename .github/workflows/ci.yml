@@ -20,20 +20,60 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # there are no dependencies
       - run: pipx run ruff==0.17.8 check
       - run: pipx run mypy==2.5.0
       - run: pipx run vulture==2.16
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0 # also runs gofmt and go vet
+      - name: Look for dead code
+        run: |
+          dead=$(go run golang.org/x/tools/cmd/deadcode@v0.54.0 .)
+          echo "$dead"
+          [ -z "$dead" ]
+      - run: go test -race ./...
+      - run: go build
+        env:
+          CGO_ENABLED: 0 # as it is released: one file that runs on every Linux
       # Downloading, installing and compressing the packages takes about two minutes. A pull request can read what main
       # saved, and saves only for itself. The release builds without a cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/image-cache
-          key: image-${{ runner.arch }}-${{ hashFiles('src/deskbox/image/Dockerfile') }}
+          key: image-${{ runner.arch }}-${{ hashFiles('image/Dockerfile') }}
           restore-keys: image-${{ runner.arch }}-
       - name: Build the image
         run: |
           docker build --tag "deskbox:$(./deskbox --version)" --cache-from type=local,src=/tmp/image-cache \
-            --cache-to type=local,dest=/tmp/new-cache src/deskbox/image
+            --cache-to type=local,dest=/tmp/new-cache image
           rm -rf /tmp/image-cache
           mv /tmp/new-cache /tmp/image-cache # without the layers of older images
       - run: python3 -m tests.side_by_side
+
+  # What only macOS can show without Docker, which its runners do not have.
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+      - run: go test -race ./...
+      - name: Build and start it
+        run: |
+          CGO_ENABLED=0 GOARCH=amd64 go build
+          CGO_ENABLED=0 go build
+          ./deskbox --version
+          ./deskbox see --help
+          echo '{"id": 1, "method": "tools/list"}' | ./deskbox mcp | grep -q '"name":"up"'

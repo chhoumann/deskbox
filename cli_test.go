@@ -49,14 +49,14 @@ func TestTheCommandLineIsRead(t *testing.T) {
 		"see|x|--save":                            noValue,
 		"see|x|--window|w":                        "--window must be a whole number, not 'w'",
 		"type|x|-x":                               "No option -x",
-		"type|x|a|b":                              "Too much: b",
+		"type|x|a|b":                              "Unexpected argument b",
 		"type|x|a\xff":                            "TEXT is not UTF-8 text",
 		"click|x|5":                               "Missing X Y",
 		"click|x|5|y":                             "X Y must be a whole number, not 'y'",
 		"click|x|5|5|--button|up":                 "--button must be left or right or middle, not 'up'",
 		"drag|x|1|2|3":                            "Each point needs an x and a y. Nothing was sent",
-		"key|x":                                   "Missing KEYS ...",
-		"exec|x":                                  "Missing COMMAND ...",
+		"key|x":                                   "Missing KEYS",
+		"exec|x":                                  "Missing COMMAND",
 		"down":                                    "Missing DESKTOP",
 	} {
 		words := strings.Split(line, "|")

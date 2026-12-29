@@ -156,7 +156,7 @@ func (c command) parse(args []string) (arguments, error) {
 			}
 		}
 		if len(words) < count {
-			return nil, problem("Missing %s", parameter.placeholder())
+			return nil, problem("Missing %s", parameter.label())
 		}
 		read, err := parameter.read(words[:count])
 		if err != nil {
@@ -165,7 +165,7 @@ func (c command) parse(args []string) (arguments, error) {
 		given[parameter.name], words = read, words[count:]
 	}
 	if len(words) > 0 {
-		return nil, problem("Too much: %s", strings.Join(words, " "))
+		return nil, problem("Unexpected argument %s", words[0])
 	}
 	return given, nil
 }
@@ -206,7 +206,7 @@ func (p parameter) read(words []string) (json.RawMessage, error) {
 // label is how an error names an argument.
 func (p parameter) label() string {
 	if p.required {
-		return p.placeholder()
+		return strings.TrimSuffix(p.placeholder(), " ...")
 	}
 	return p.option()
 }
