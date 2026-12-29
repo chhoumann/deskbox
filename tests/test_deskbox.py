@@ -951,6 +951,17 @@ class Boundary(unittest.TestCase):
         self.assertNotEqual(child.wait(), 0)
         self.assertEqual(run("exec", self.desktop, *sleeps), "601", "only this one asked for a session of its own")
 
+    def test_a_cancelled_call_leaves_no_half_written_screen(self):
+        """It takes a few ms to write, so a file of the same name stands in for one that was cut off."""
+        child = self.start("key", keys=["a"], hold_ms=9000)
+        worker = ""
+        while not worker:
+            worker = run("exec", self.desktop, "sh", "-c", "pgrep -P $(pgrep -xo inside) || true")
+        run("exec", self.desktop, "touch", f"/dev/shm/before-input-{worker}")
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "ls /dev/shm | grep before-input-; true"), "")
+
     def test_a_program_with_a_name_that_is_cut_inside_a_letter(self):
         """Linux keeps 15 bytes of a name, so /proc has texts that are not UTF-8."""
         name = "/tmp/" + 14 * "a" + "å"

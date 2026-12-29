@@ -109,6 +109,8 @@ def main() -> None:
                     os.kill(process, signal.SIGKILL)  # the service of Cua Driver stops when the one who asked is gone
         if acts:
             x11.release(before)
+            with contextlib.suppress(FileNotFoundError):  # a screen that it was still writing
+                os.unlink(f"{x11.BEFORE}-{worker}")
     if cancelled:
         sys.exit("The call was cancelled.")
     if not answered:
