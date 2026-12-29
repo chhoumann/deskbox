@@ -1,0 +1,71 @@
+@font-face {
+  font-family: "Mona Sans";
+  src: url("fonts/mona-sans.woff2") format("woff2");
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Mona Sans Mono";
+  src: url("fonts/mona-sans-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Mona Sans Mono";
+  src: url("fonts/mona-sans-mono-600.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Cool neutrals on one hue. Orange is only ever the pointer: a coordinate, an input, or the current version. */
+  --bg: light-dark(oklch(0.985 0.002 260), oklch(0.17 0.012 260));
+  --surface: light-dark(oklch(0.955 0.004 260), oklch(0.215 0.014 260));
+  --raised: light-dark(oklch(1 0 0), oklch(0.29 0.016 260));
+  --line: light-dark(oklch(0.88 0.006 260), oklch(0.33 0.014 260));
+  --edge: light-dark(oklch(0.62 0.012 260), oklch(0.56 0.014 260));
+  --ink: light-dark(oklch(0.23 0.018 260), oklch(0.95 0.005 260));
+  --ink-2: light-dark(oklch(0.47 0.016 260), oklch(0.73 0.012 260));
+  --pointer: oklch(0.696 0.204 43.5);
+  --pointer-ink: light-dark(oklch(0.54 0.165 41), oklch(0.77 0.155 52));
+  --on-pointer: oklch(0.2 0.03 43.5);
+  --halo: oklch(1 0 0);
+  --veil: light-dark(oklch(0.985 0.002 260 / 0.82), oklch(0.17 0.012 260 / 0.82));
+
+  --sans: "Mona Sans", system-ui, sans-serif;
+  --mono: "Mona Sans Mono", ui-monospace, monospace;
+  --t-small: 13px;
+  --t-body: 16px;
+  --t-lead: 20px;
+  --t-h2: 36px;
+  --t-h1: 54px;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 72px;
+  --s9: 144px;
+  --radius: 4px;
+  --control: 36px;
+  --gutter: 48px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@media (max-width: 760px) {
+  :root {
+    --t-lead: 18px;
+    --t-h2: 28px;
+    --t-h1: 40px;
+    --s9: 96px;
+    --control: 44px;
+    --gutter: 20px;
+  }
+}

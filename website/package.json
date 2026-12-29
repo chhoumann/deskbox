@@ -1,0 +1,15 @@
+{
+  "name": "deskbox-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc && node build.mjs && node check.mjs",
+    "preview": "node build.mjs && pnpm dlx wrangler@4.171.0 dev"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "packageManager": "pnpm@12.9.0"
+}

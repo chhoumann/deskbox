@@ -1,0 +1,47 @@
+.made { display: grid; grid-template-columns: 1777fr 1777fr 707fr; gap: var(--s5); margin-top: var(--s6); }
+.made img { width: 100%; }
+.made figcaption { margin-top: var(--s2); font-size: var(--t-small); line-height: 20px; color: var(--ink-2); }
+.result { display: grid; grid-template-columns: minmax(0, 1fr) 760px; gap: var(--s8); margin-top: var(--s7); }
+.finding p + p { margin-top: var(--s4); }
+.finding p { color: var(--ink-2); }
+.finding b { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+table { width: 100%; margin-top: calc(var(--s4) - 1px); border-collapse: collapse; font-size: var(--t-small); line-height: 20px; font-variant-numeric: tabular-nums; }
+th { font-weight: 600; text-align: left; vertical-align: top; }
+thead th { padding-bottom: var(--s2); }
+tbody th, td { padding-block: var(--s1); }
+tbody tr:nth-child(odd) > * { padding-top: var(--s4); }
+td.seed, td.grade { color: var(--ink-2); }
+.seed { width: 56px; }
+th.seed { font-weight: 600; }
+.old, .new { width: 72px; text-align: right; }
+.grade { width: 144px; padding-left: var(--s5); white-space: nowrap; }
+.unit { font-weight: 400; color: var(--ink-2); }
+.plot { padding-right: var(--s2); }
+thead .old::before, thead .new::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
+thead .old::before { border: 1.5px solid var(--edge); }
+thead .new::before { background: var(--pointer); }
+.pair { position: relative; display: block; height: 20px; }
+.pair::before { content: ""; position: absolute; inset: 9.5px 0 auto; height: 1px; background: var(--line); }
+.pair i { position: absolute; top: 9px; height: 2px; background: var(--edge); transition: left 0.3s, width 0.3s; }
+.pair .was, .pair .now { top: 5px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; }
+.pair .was { background: var(--bg); border: 1.5px solid var(--edge); }
+.pair .now { background: var(--pointer); }
+
+.limits { display: grid; grid-template-columns: minmax(0, 1fr) 760px; column-gap: var(--s8); margin-top: var(--s7); }
+.limits li + li { margin-top: var(--s3); }
+.limits li { color: var(--ink-2); }
+.limits b { color: var(--ink); }
+.limits > p { grid-column: 2; margin-top: var(--s5); }
+
+@media (max-width: 1240px) {
+  .result, .limits { grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+  .limits > p { grid-column: 1; margin-top: 0; }
+}
+@media (max-width: 760px) {
+  .made { grid-template-columns: 1777fr 707fr; gap: var(--s4); }
+  .made figure:first-child { grid-column: 1 / -1; }
+  .plot, .seed { display: none; }
+  .grade { width: 124px; padding-left: var(--s4); }
+  .old, .new { width: 60px; }
+}

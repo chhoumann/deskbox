@@ -1,0 +1,60 @@
+.steps { display: grid; grid-template-columns: repeat(7, auto); justify-content: space-between; margin-top: var(--s6); }
+.steps button { min-height: var(--control); font-size: var(--t-small); font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.steps button:hover, .steps [aria-current] { color: var(--ink); }
+.steps [aria-current] { text-decoration: underline 2px; text-underline-offset: 8px; }
+
+.stage { display: grid; grid-template-columns: minmax(0, 800px) minmax(0, 1fr); gap: var(--s6); margin-top: var(--s4); }
+.desktop { position: relative; cursor: crosshair; }
+.desktop img, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+.desktop.off img, .desktop.off .overlay { visibility: hidden; }
+.desktop.off { background: var(--surface); cursor: default; }
+.overlay { pointer-events: none; }
+.overlay .dot { fill: var(--pointer); stroke: var(--halo); stroke-width: 1.5; }
+.overlay .dot.on { stroke-width: 3; }
+.overlay .veil { fill: var(--veil); fill-rule: evenodd; }
+.overlay .part { fill: none; stroke: var(--pointer); stroke-width: 2.5; }
+.target {
+  position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px;
+  border: 2px solid var(--pointer); border-radius: 50%;
+  animation: ping 2.4s ease-out infinite;
+}
+.target::before { content: ""; position: absolute; inset: -10px; }
+@keyframes ping { 0%, 60% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--pointer) 50%, transparent); } 100% { box-shadow: 0 0 0 14px transparent; } }
+.readout, .target::after {
+  position: absolute; padding: 0 6px; font: 600 var(--t-small)/22px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap;
+  background: var(--pointer); color: var(--on-pointer); border-radius: calc(var(--radius) - 2px); pointer-events: none;
+}
+.target::after { content: attr(data-at); left: 34px; top: 1px; }
+.target.flip::after { left: auto; right: 34px; }
+
+.view-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s5); margin-top: var(--s3); }
+.sent { min-height: 44px; font-size: var(--t-small); line-height: 22px; padding-top: 7px; color: var(--ink-2); }
+.pager { display: flex; margin-right: calc((16px - var(--control)) / 2); }
+.pager button { display: grid; place-items: center; width: var(--control); height: var(--control); }
+.pager button:disabled { color: var(--edge); cursor: default; }
+
+.log { position: relative; height: 100%; max-height: 500px; overflow: auto; font: 400 var(--t-small)/20px var(--mono); font-variant-ligatures: none; scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding-bottom: var(--s6); mask-image: linear-gradient(black calc(100% - 32px), transparent); }
+.log > * + .cmd { margin-top: var(--s4); }
+.cmd { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd i, .log .at { font-style: normal; color: var(--pointer-ink); font-variant-numeric: tabular-nums; }
+.out { color: var(--ink-2); overflow-wrap: anywhere; }
+.code { white-space: pre; overflow-x: auto; margin-block: var(--s2); color: var(--ink-2); }
+.rows { margin-top: var(--s2); }
+.rows li { display: flex; justify-content: space-between; gap: var(--s4); padding-block: 2px; color: var(--ink-2); }
+.rows li span:first-child { overflow-wrap: anywhere; }
+.rows li:hover, .rows li.on { background: var(--surface); color: var(--ink); }
+.rows .at { flex: none; white-space: pre; }
+.note { max-width: 800px; margin-top: var(--s4); font-size: var(--t-small); line-height: 20px; color: var(--ink-2); }
+
+@media (max-width: 1080px) {
+  .stage { grid-template-columns: minmax(0, 1fr); }
+  .steps { overflow-x: auto; justify-content: start; gap: var(--s5); scrollbar-width: none; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); }
+  .steps button { white-space: nowrap; }
+  .log { max-height: 360px; }
+}
+@media (max-width: 760px) {
+  .target { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
+  .target::before { inset: -14px; }
+  .target::after { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .target { animation: none; } }
