@@ -136,8 +136,10 @@ export function startSession() {
   /** @param {number} step */
   const go = (step) => {
     current = Math.max(0, Math.min(steps.length - 1, step))
+    const held = document.activeElement
     draw()
     const tab = tabs[current]
+    if (held?.matches("[hidden], :disabled")) tab.focus({ preventScroll: true }) // the button that was pressed is gone
     const list = /** @type {HTMLElement} */ (tab.closest("ol"))
     list.scrollTo({ left: tab.offsetLeft - list.clientWidth / 2 + tab.offsetWidth / 2, behavior: "smooth" })
   }

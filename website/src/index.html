@@ -78,7 +78,7 @@ git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
           <video class="screen" width="1280" height="800" poster="media/run.webp" muted loop playsinline aria-label="Time-lapse of Inkscape. The agent traces hills, adds moons, text and stars, and ends with a finished poster of the phases of the moon."></video>
           <div class="track">
             <button class="play" type="button" aria-label="Play"><svg class="icon is-paused" aria-hidden="true"><use href="#i-play"/></svg><svg class="icon is-playing" aria-hidden="true"><use href="#i-pause"/></svg></button>
-            <div class="timeline"><canvas aria-hidden="true"></canvas><input type="range" min="0" max="2242" step="1" value="0" aria-label="Minute of the run"></div>
+            <div class="timeline"><canvas aria-hidden="true"></canvas><input type="range" min="0" max="103" step="1" value="0" aria-label="Call of the run"></div>
             <output class="clock">0:00</output>
           </div>
           <p class="call" aria-hidden="true"><b>see</b> <span></span></p>
@@ -121,7 +121,7 @@ git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
           </div>
           <div class="log" tabindex="0" role="region" aria-label="Commands and what they returned"></div>
         </div>
-        <p class="note">A scripted session with deskbox 0.4.3, in which every command and result is real. The app is Drawing, a GTK paint program. Two clicks that close its welcome message and enlarge its window are cut.</p>
+        <p class="note">A scripted session with deskbox 0.4.3, in which every command and result is real. The app is Drawing, a GTK paint program that the custom image <code>drawing</code> adds. Two clicks that close its welcome message and enlarge its window are cut.</p>
       </section>
 
       <section class="connect wrap" id="connect" aria-labelledby="connect-title">
@@ -136,8 +136,7 @@ git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
           </div><button class="copy" type="button" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
           <pre role="tabpanel" id="connect-claude" aria-labelledby="connect-claude-tab" tabindex="0"><code>claude mcp add --scope user deskbox -- deskbox mcp</code></pre>
           <pre role="tabpanel" id="connect-codex" aria-labelledby="connect-codex-tab" tabindex="0" hidden><code>codex mcp add deskbox -- deskbox mcp</code></pre>
-          <pre role="tabpanel" id="connect-cursor" aria-labelledby="connect-cursor-tab" tabindex="0" hidden><code>// ~/.cursor/mcp.json
-{
+          <pre role="tabpanel" id="connect-cursor" aria-labelledby="connect-cursor-tab" tabindex="0" data-file="~/.cursor/mcp.json" hidden><code>{
   "mcpServers": {
     "deskbox": { "command": "deskbox", "args": ["mcp"] }
   }
@@ -150,7 +149,7 @@ deskbox type "$id" "some text"
 deskbox down "$id"</code></pre>
         </div>
           <p>Run <code>deskbox up</code> once in a shell first. It downloads the image, about 330 MB, which can take longer than your client lets a tool call run.</p>
-          <p>You need Linux on x86_64, Docker 25 or newer, Python 3.10 or newer and 1.5 GB of disk.</p>
+          <p>You need Linux on x86_64, Docker 25 or newer, Python 3.10 or newer and 1.5&nbsp;GB of disk.</p>
         </div>
         <div class="commands">
           <h3>16 commands, and the same 16 MCP tools</h3>
@@ -191,14 +190,17 @@ deskbox down "$id"</code></pre>
             <p>Agents on 0.4.0 looked at the screen 847 times instead of 2,963. Their context filled up and had to be summarised in 2 of 12 runs instead of 12 of 12.</p>
           </div>
           <div class="chart">
-            <div class="switch" role="group" aria-label="Measure">
-              <button type="button" data-measure="cost" aria-pressed="true">Cost</button>
-              <button type="button" data-measure="time" aria-pressed="false">Time</button>
-              <button type="button" data-measure="looks" aria-pressed="false">Looks</button>
+            <div class="measure">
+              <div class="switch" role="group" aria-label="Measure">
+                <button type="button" data-measure="cost" aria-pressed="true">Cost</button>
+                <button type="button" data-measure="time" aria-pressed="false">Time</button>
+                <button type="button" data-measure="looks" aria-pressed="false">Looks</button>
+              </div>
+              <p class="unit">API list price</p>
             </div>
             <table>
               <caption class="sr-only">Cost, time and number of looks of each run on deskbox 0.2.0 and 0.4.0</caption>
-              <thead><tr><th scope="col">Task</th><th scope="col" class="seed">Seed</th><th scope="col" class="plot"><span class="unit">$0 to $20 at list price</span></th><th scope="col" class="old">0.2.0</th><th scope="col" class="new">0.4.0</th><th scope="col" class="grade">Grades</th></tr></thead>
+              <thead><tr><th scope="col">Task</th><th scope="col" class="seed">Seed</th><th scope="col" class="plot">$0 to $20</th><th scope="col" class="old">0.2.0</th><th scope="col" class="new">0.4.0</th><th scope="col" class="grade">Grade, old&nbsp;/&nbsp;new</th></tr></thead>
               <tbody>
             <tr data-cost="18.86 13.03" data-time="135 146" data-looks="318 150"><th scope="rowgroup" rowspan="2">Blender</th><td class="seed">41</td><td class="plot"></td><td class="old">$18.86</td><td class="new">$13.03</td><td class="grade">Pass / Pass</td></tr>
             <tr data-cost="18.11 10.52" data-time="145 151" data-looks="314 169"><td class="seed">42</td><td class="plot"></td><td class="old">$18.11</td><td class="new">$10.52</td><td class="grade">Pass / Pass</td></tr>
@@ -224,7 +226,7 @@ deskbox down "$id"</code></pre>
             <li><b>That it is always faster.</b> Of the nine pairs that both passed, 0.4.0 was faster in six and 4 to 11% slower in three: both Blender pairs, which wait for renders, and one Inkscape pair.</li>
             <li><b>That it holds for other models.</b> This was Claude Opus 5.6 at high effort, with two seeds for each task. Costs are API list prices and not a bill, and totals add up the unrounded costs.</li>
           </ul>
-          <p>All 24 runs were audited afterwards. Each one did its work through the real apps, and none was lost or left out.</p>
+          <p>All 24 runs were audited afterwards. Each one did its work through the real apps, and none was lost or left out. In eight of the 0.4.0 runs, scripts also measured pixels on the screen to find shapes, which the rules allowed.</p>
         </div>
       </section>
 
@@ -257,7 +259,7 @@ deskbox down "$id"</code></pre>
         <div class="facts">
           <div>
             <h3>Closed by default</h3>
-            <p>A desktop has no network, no Linux capabilities and nothing of your home directory. It gets 4 CPUs and 4 GB of memory, and is gone after <code>down</code>, or 30 minutes after its last command. This protects your files from an app under test. It is not made to hold hostile software, because containers share the host's kernel.</p>
+            <p>A desktop has no network, no Linux capabilities and nothing of your home directory. It gets 4 CPUs and 4 GB of memory. It is gone after <code>down</code>. Otherwise a desktop from the shell ends 30 minutes after its last command, and one from MCP as soon as the client disconnects. This protects your files from an app under test. It is not made to hold hostile software, because containers share the host's kernel.</p>
           </div>
           <div>
             <h3>What it cannot do</h3>

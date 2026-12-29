@@ -72,18 +72,24 @@ const RUN_SECONDS = 2242
 const film = $(".film")
 /** @type {HTMLVideoElement} */
 const video = $("video", film)
+/** @type {HTMLElement} */
+const timeline = $(".timeline", film)
 /** @type {HTMLCanvasElement} */
-const canvas = $("canvas", film)
+const canvas = $("canvas", timeline)
 /** @type {HTMLInputElement} */
-const slider = $("input", film)
+const slider = $("input", timeline) // its value is the number of a call, so the arrow keys go from call to call
 const clock = $(".clock", film)
 const callName = $(".call b", film)
 const callText = $(".call span", film)
+let second = 0 // of the run
 let shownAt = -Infinity
 let wanted = !matchMedia("(prefers-reduced-motion: reduce)").matches
 
 /** @param {number} seconds */
 const minutes = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`
+
+/** Where a call is on the track, as its left edge and width in CSS pixels. @param {typeof calls[number]} call @param {number} width */
+const mark = ([at, took], width) => [(at / RUN_SECONDS) * width, Math.max(1.5, (took / RUN_SECONDS) * width - 1)]
 
 function drawTimeline() {
   const { width, height } = canvas.getBoundingClientRect()
@@ -91,56 +97,88 @@ function drawTimeline() {
   canvas.width = Math.round(width * scale)
   canvas.height = Math.round(height * scale)
   const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"))
+  context.scale(scale, scale)
   const style = getComputedStyle(canvas)
-  const [ink, look] = [style.color, getComputedStyle(callText).color]
-  const now = Number(slider.value)
-  /** @param {number} second */
-  const x = (second) => (second / RUN_SECONDS) * canvas.width
-  for (const [at, took, tool] of calls) {
-    const input = tool !== "see"
-    context.fillStyle = input ? "#ff6600" : look
-    context.globalAlpha = at <= now ? 1 : 0.32
+  const [ink, look, pointer] = [style.color, getComputedStyle(callText).color, style.getPropertyValue("--pointer")]
+  for (const call of calls) {
+    const [left, wide] = mark(call, width)
+    const input = call[2] !== "see"
+    context.fillStyle = input ? pointer : look
+    context.globalAlpha = call[0] <= second ? 1 : 0.32
     const [top, tall] = input ? [0.3, 0.4] : [0.4, 0.2]
-    context.fillRect(x(at), canvas.height * top, Math.max(1.5 * scale, x(took) - scale), canvas.height * tall)
+    context.fillRect(left, height * top, wide, height * tall)
   }
   context.globalAlpha = 1
   context.fillStyle = ink
-  context.fillRect(Math.min(x(now), canvas.width - 2 * scale), 0, 2 * scale, canvas.height)
+  context.fillRect(Math.min((second / RUN_SECONDS) * width, width - 2), 0, 2, height)
 }
 
-/** @param {number} second @param {boolean} [at_once] */
-function show(second, at_once = false) {
-  slider.value = String(second)
-  slider.setAttribute("aria-valuetext", minutes(second))
-  clock.textContent = minutes(second)
+/** The call under a point of the track, or else the nearest one. Later marks lie on top. @param {number} clientX */
+function callAt(clientX) {
+  const { left, width } = canvas.getBoundingClientRect()
+  const x = clientX - left + 0.5 // the middle of the pixel
+  const distances = calls.map((call) => {
+    const [start, wide] = mark(call, width)
+    return Math.max(0, start - x, x - start - wide)
+  })
+  return distances.lastIndexOf(Math.min(...distances))
+}
+
+/** @param {number} time @param {number} [picked] the call to show, whatever the time */
+function show(time, picked) {
+  second = time
+  const index = picked ?? Math.max(0, calls.findLastIndex(([start]) => start <= time))
+  const [, , tool, text] = calls[index]
+  slider.value = String(index)
+  slider.setAttribute("aria-valuetext", `${minutes(time)}, ${tool}`)
+  clock.textContent = minutes(time)
   drawTimeline()
   const now = performance.now()
-  if (!at_once && now - shownAt < 700) return // calls pass faster than anyone reads
+  if (picked === undefined && now - shownAt < 700) return // calls pass faster than anyone reads
   shownAt = now
-  const call = calls.findLast(([start]) => start <= second) ?? calls[0]
-  callName.textContent = call[2]
-  callText.textContent = call[3]
+  callName.textContent = tool
+  callText.textContent = text
 }
 
+let frame = 0
 function follow() {
+  cancelAnimationFrame(frame)
+  if (video.paused) return
   show(Math.min(video.currentTime * SPEED, RUN_SECONDS))
-  if (!video.paused) requestAnimationFrame(follow)
+  frame = requestAnimationFrame(follow)
 }
 
 // Cloudflare serves static files without byte ranges. Safari then plays no video and Chrome cannot seek, so the film is
 // fetched whole and played from memory.
 /** @type {Promise<void> | undefined} */
 let loading
-const load = () =>
-  (loading ??= (async () => {
+const load = () => (loading ??= fetchFilm())
+async function fetchFilm() {
+  try {
     const response = await fetch("media/run.mp4")
+    if (!response.ok) throw new Error(`The film could not be loaded: ${response.status}`)
     video.src = URL.createObjectURL(await response.blob())
-  })())
-/** @param {number} second */
-async function play(second = video.currentTime) {
+  } catch (error) {
+    loading = undefined // the next click tries again
+    throw error
+  }
+}
+
+async function play() {
   await load()
-  video.currentTime = second
-  if (wanted) await video.play().catch(() => {}) // autoplay is blocked: the play button stays
+  if (wanted) await video.play()
+}
+/** Autoplay can be blocked, and the film can fail to load. The poster and the play button stay. */
+const tryToPlay = () => play().catch(() => {})
+
+/** Stops the film at a call, since at this speed the next one follows at once. @param {number} index */
+async function pick(index) {
+  wanted = false
+  video.pause()
+  const [at] = calls[index]
+  show(at, index)
+  await load().catch(() => {})
+  if (second === at) video.currentTime = at / SPEED // nothing else was picked meanwhile
 }
 
 video.addEventListener("play", () => {
@@ -154,29 +192,33 @@ video.addEventListener("pause", () => {
 })
 $(".play", film).addEventListener("click", () => {
   wanted = video.paused
-  if (wanted) play()
+  if (wanted) tryToPlay()
   else video.pause()
 })
-slider.addEventListener("input", () => {
-  const second = Number(slider.value)
-  show(second, true)
-  play(second / SPEED)
+slider.addEventListener("input", () => pick(Number(slider.value)))
+timeline.addEventListener("pointerdown", (event) => timeline.setPointerCapture(event.pointerId))
+timeline.addEventListener("pointermove", (event) => {
+  if (event.buttons & 1) pick(callAt(event.clientX))
+})
+timeline.addEventListener("click", (event) => {
+  pick(callAt(event.clientX))
+  slider.focus({ preventScroll: true }) // for the arrow keys. Earlier, the press itself would take the focus away again
 })
 new ResizeObserver(drawTimeline).observe(canvas)
 
-if (wanted) show(0, true)
-else show(RUN_SECONDS, true) // the poster is the end of the run
+const POSTER_SECOND = 2096 // the moment that the poster shows
+show(wanted ? 0 : POSTER_SECOND)
 new IntersectionObserver(([entry]) => {
   if (!entry.isIntersecting) video.pause()
-  else if (wanted) play()
+  else if (wanted) tryToPlay()
 }).observe(video)
 
 // ---------------------------------------------------------------- the benchmark
 
 const MEASURES = {
-  cost: { most: 20, unit: "$0 to $20 at list price", text: (/** @type {string} */ value) => `$${value}` },
-  time: { most: 160, unit: "0 to 160 minutes", text: (/** @type {string} */ value) => value },
-  looks: { most: 420, unit: "0 to 420 calls of see", text: (/** @type {string} */ value) => value },
+  cost: { most: 20, unit: "API list price", scale: "$0 to $20", text: (/** @type {string} */ value) => `$${value}` },
+  time: { most: 160, unit: "Minutes", scale: "0 to 160", text: (/** @type {string} */ value) => value },
+  looks: { most: 420, unit: "Calls of see", scale: "0 to 420", text: (/** @type {string} */ value) => value },
 }
 const runs = $$("tbody tr").map((row) => {
   const pair = document.createElement("span")
@@ -193,8 +235,9 @@ const runs = $$("tbody tr").map((row) => {
 
 /** @param {keyof typeof MEASURES} measure */
 function chart(measure) {
-  const { most, unit, text } = MEASURES[measure]
-  $("thead .unit").textContent = unit
+  const { most, unit, scale, text } = MEASURES[measure]
+  $(".unit").textContent = unit
+  $("thead .plot").textContent = scale
   for (const { row, line, was, now } of runs) {
     const [before, after] = (row.dataset[measure] ?? "").split(" ")
     $(".old", row).textContent = text(before)

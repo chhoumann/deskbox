@@ -7,7 +7,8 @@
 .finding b { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 table { width: 100%; margin-top: calc(var(--s4) - 1px); border-collapse: collapse; font-size: var(--t-small); line-height: 20px; font-variant-numeric: tabular-nums; }
-th { font-weight: 600; text-align: left; vertical-align: top; }
+th, td { vertical-align: top; }
+th { font-weight: 600; text-align: left; }
 thead th { padding-bottom: var(--s2); }
 tbody th, td { padding-block: var(--s1); }
 tbody tr:nth-child(odd) > * { padding-top: var(--s4); }
@@ -16,7 +17,9 @@ td.seed, td.grade { color: var(--ink-2); }
 th.seed { font-weight: 600; }
 .old, .new { width: 72px; text-align: right; }
 .grade { width: 144px; padding-left: var(--s5); white-space: nowrap; }
-.unit { font-weight: 400; color: var(--ink-2); }
+.measure { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s3); }
+.unit { font-size: var(--t-small); line-height: 20px; color: var(--ink-2); }
+th.plot { font-weight: 400; color: var(--ink-2); }
 .plot { padding-right: var(--s2); }
 thead .old::before, thead .new::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
 thead .old::before { border: 1.5px solid var(--edge); }
@@ -41,7 +44,9 @@ thead .new::before { background: var(--pointer); }
 @media (max-width: 760px) {
   .made { grid-template-columns: 1777fr 707fr; gap: var(--s4); }
   .made figure:first-child { grid-column: 1 / -1; }
-  .plot, .seed { display: none; }
-  .grade { width: 124px; padding-left: var(--s4); }
-  .old, .new { width: 60px; }
+  .plot, thead .old::before, thead .new::before { display: none; } /* the dots are the key to the plot */
+  tbody th { padding-right: var(--s2); }
+  .seed { width: 34px; }
+  .old, .new { width: 50px; }
+  .grade { width: 104px; padding-left: var(--s3); white-space: normal; }
 }

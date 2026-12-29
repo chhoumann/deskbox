@@ -22,10 +22,11 @@
 .play { display: grid; place-items: center; width: var(--control); height: var(--control); margin-left: calc((16px - var(--control)) / 2); }
 .play .is-playing, .playing .play .is-paused { display: none; }
 .playing .play .is-playing { display: block; }
-.timeline { position: relative; flex: 1; height: 32px; margin-left: var(--s2); }
-.timeline canvas { display: block; width: 100%; height: 100%; }
-.timeline input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.timeline:focus-within { outline: 2px solid var(--pointer-ink); outline-offset: 2px; }
+.timeline { position: relative; display: grid; align-items: center; flex: 1; height: var(--control); margin-left: var(--s2); cursor: pointer; touch-action: pan-y; }
+.timeline canvas { display: block; width: 100%; height: 32px; }
+/* For keys and screen readers. The pointer goes to the track, because a native thumb is not where the marks are. */
+.timeline input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
+.timeline:has(:focus-visible) { outline: 2px solid var(--pointer-ink); outline-offset: 2px; }
 .clock { width: 56px; text-align: right; font: 400 var(--t-small)/1 var(--mono); font-variant-numeric: tabular-nums; }
 .call { margin-top: var(--s2); font: 400 var(--t-small)/20px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
 .call b { color: var(--ink); }

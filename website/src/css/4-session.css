@@ -37,7 +37,7 @@
 .log > * + .cmd { margin-top: var(--s4); }
 .cmd { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cmd i, .log .at { font-style: normal; color: var(--pointer-ink); font-variant-numeric: tabular-nums; }
-.out { color: var(--ink-2); overflow-wrap: anywhere; }
+.out { color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
 .code { white-space: pre; overflow-x: auto; margin-block: var(--s2); color: var(--ink-2); }
 .rows { margin-top: var(--s2); }
 .rows li { display: flex; justify-content: space-between; gap: var(--s4); padding-block: 2px; color: var(--ink-2); }

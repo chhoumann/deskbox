@@ -55,6 +55,7 @@ main > section + section { margin-top: var(--s9); }
 .copy { display: grid; place-items: center; width: var(--control); height: var(--control); color: var(--ink-2); border-radius: var(--radius); }
 .copy:hover { color: var(--ink); }
 .snippet pre { padding: var(--s2) var(--s4) var(--s4); line-height: 24px; overflow-x: auto; }
+.snippet [data-file]::before { content: attr(data-file); display: block; color: var(--ink-2); } /* not part of what is copied */
 
 @media (max-width: 760px) {
   .section-head { flex-direction: column; align-items: flex-start; }
