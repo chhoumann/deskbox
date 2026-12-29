@@ -981,10 +981,14 @@ class Fields(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.image = f"deskbox-test:{os.urandom(4).hex()}"
-        electron = "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-x64.zip"
+        platform, checksum = {
+            "amd64": ("x64", "fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3"),
+            "arm64": ("arm64", "95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8b31eecc"),
+        }[docker("version", "--format", "{{.Server.Arch}}").strip()]
+        electron = f"https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-{platform}.zip"
         recipe = f"""FROM {IMAGE}
             RUN apt-get update && apt-get install -y --no-install-recommends python3-pyqt5 python3-gi gir1.2-gtk-4.0
-            ADD --checksum=sha256:fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3 {electron} /tmp/e.zip
+            ADD --checksum=sha256:{checksum} {electron} /tmp/e.zip
             RUN python3 -m zipfile -e /tmp/e.zip /opt/electron && chmod -R a+rX /opt/electron \\
               && chmod a+x /opt/electron/electron /opt/electron/chrome* && rm /tmp/e.zip"""
         subprocess.run(["docker", "build", "-q", "-t", cls.image, "-"], input=recipe.encode(), check=True,

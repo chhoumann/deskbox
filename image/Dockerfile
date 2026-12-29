@@ -1,5 +1,15 @@
 # One private X11 desktop. Everything downloaded is pinned: the base by digest, apt by snapshot date
 # (packages are signature checked), the rest by SHA-256.
+
+# Cua Driver for each platform. Docker downloads only the one that it builds for.
+FROM scratch AS cua-amd64
+ADD --checksum=sha256:80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131 \
+    https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-x86_64-binary.tar.gz /cua.tgz
+FROM scratch AS cua-arm64
+ADD --checksum=sha256:3891e5b76ecb86f8247401942aecf3a82b31945206a0191abf8e8754fc104003 \
+    https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-arm64-binary.tar.gz /cua.tgz
+FROM cua-$TARGETARCH AS cua
+
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 # Openbox's image library would bring in Ghostscript (AGPL) through libspectre1, only to draw PostScript icons.
@@ -10,7 +20,9 @@ RUN mkdir -p /tmp/stub/DEBIAN \
     >/tmp/stub/DEBIAN/control \
  && dpkg-deb --build /tmp/stub /tmp/stub.deb && dpkg --install /tmp/stub.deb && rm -r /tmp/stub /tmp/stub.deb
 
-ARG APT="apt-get -y --no-install-recommends --snapshot 20261225T000000Z"
+# apt does not know that the snapshot server also has the packages of ports.ubuntu.com, where those for arm64 come from.
+ARG APT="apt-get -y --no-install-recommends --snapshot 20261225T000000Z \
+    -o Acquire::Snapshots::URI::Host::ports.ubuntu.com=https://snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/"
 ENV DEBIAN_FRONTEND=noninteractive
 # The snapshot server is HTTPS only and the base image has no CA certificates, so the first install
 # skips the TLS check. apt still verifies the archive's signature.
@@ -30,8 +42,7 @@ RUN $APT -o Acquire::https::Verify-Peer=false update \
  `# The published image must stay free of AGPL software: an update that brings some in fails here.` \
  && ! grep -lE '^License: AGPL' /usr/share/doc/*/copyright
 
-ADD --checksum=sha256:80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131 \
-    https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-linux-x86_64-binary.tar.gz /tmp/cua.tgz
+COPY --from=cua /cua.tgz /tmp/
 ADD --checksum=sha256:b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6 \
     https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz /tmp/novnc.tgz
 ADD --checksum=sha256:b6413e364efd04f3c92ec8c17747e3c4adc20157c2ef1c5d019a26d944a46df8 \

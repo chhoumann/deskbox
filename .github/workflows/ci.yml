@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm] # x86_64 and arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20 # building and testing took about 5 minutes on a fast computer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,8 +28,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/image-cache
-          key: image-${{ hashFiles('src/deskbox/image/Dockerfile') }}
-          restore-keys: image-
+          key: image-${{ runner.arch }}-${{ hashFiles('src/deskbox/image/Dockerfile') }}
+          restore-keys: image-${{ runner.arch }}-
       - name: Build the image
         run: |
           docker build --tag "deskbox:$(./deskbox --version)" --cache-from type=local,src=/tmp/image-cache \
