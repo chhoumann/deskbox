@@ -11,10 +11,11 @@ deskbox itself is under the [MIT License](https://github.com/chhoumann/deskbox/b
 
 ## Source of the Ubuntu packages
 
-The image has packages under the GPL, for example ffmpeg with x264 and x265, x11vnc, Openbox and git. `dpkg-query -W` lists every package with its version. Each is the version that Ubuntu's archive had on the snapshot date that the `Dockerfile` names in `APT`, and the archive has their sources for the same date. To get one, run this in a container with network, as root:
+The image has packages under the GPL, for example ffmpeg with x264 and x265, x11vnc, Openbox and git. `dpkg-query -W` lists every package with its version. Each is the version that Ubuntu's archive had on the snapshot date that the `Dockerfile` names in `APT`, and the archive has their sources for the same date. To get one, run this in a container with network, as root. On x86_64 the second command changes nothing: it tells apt that this archive also has the packages of `ports.ubuntu.com`.
 
 ```sh
 sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+echo 'Acquire::Snapshots::URI::Host::ports.ubuntu.com "https://snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";' >/etc/apt/apt.conf.d/snapshot
 apt-get --snapshot 20261225T000000Z update
 apt-get --snapshot 20261225T000000Z source --download-only x11vnc
 ```
