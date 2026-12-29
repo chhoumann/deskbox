@@ -247,7 +247,7 @@ func (c command) help() string {
 	var out, places, options strings.Builder
 	fmt.Fprintf(&out, "Usage: deskbox %s", c.name)
 	for _, parameter := range c.parameters {
-		line := fmt.Sprintf("  %-26s %s\n", parameter.placeholder(), parameter.about)
+		line := strings.TrimRight(fmt.Sprintf("  %-26s %s", parameter.placeholder(), parameter.about), " ") + "\n"
 		switch {
 		case parameter.required:
 			fmt.Fprint(&out, " ", parameter.placeholder())

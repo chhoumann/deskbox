@@ -85,7 +85,7 @@ func TestTheHelpHasEveryArgumentThatTheShellTakes(t *testing.T) {
 			t.Errorf("no %s in the overview", command.name)
 		}
 		for _, parameter := range command.parameters {
-			line := "\n  " + parameter.placeholder() + " "
+			line := "\n  " + parameter.placeholder()
 			if strings.Contains(command.help(), line) == parameter.onlyMCP {
 				t.Errorf("%s: %s", command.name, parameter.placeholder())
 			}
