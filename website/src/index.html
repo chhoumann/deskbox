@@ -176,7 +176,7 @@ deskbox down "$id"</code></pre>
 
       <section class="benchmark wrap" id="benchmark" aria-labelledby="benchmark-title">
         <div class="section-head">
-          <h2 id="benchmark-title">0.4.0 did the same work for about half the cost of 0.2.0</h2>
+          <h2 id="benchmark-title">Diffs&nbsp;+ scripts did the same work for about half the cost of full screenshots</h2>
         </div>
         <div class="made">
           <figure><img src="media/lighthouse.webp" width="1040" height="585" loading="lazy" alt="A 3D render of a lighthouse on a small island at sunset, with a house, a jetty and a sailing boat"><figcaption>Blender</figcaption></figure>
@@ -185,9 +185,9 @@ deskbox down "$id"</code></pre>
         </div>
         <div class="result">
           <div class="finding">
-            <p>Agents made the pictures above through the apps' own windows, on 0.4.0. They come from a benchmark of six hard tasks, each run with two seeds on both versions.</p>
-            <p>All 12 runs on 0.2.0 came to <b>$122.97</b> at list price, and all 12 on 0.4.0 to <b>$64.07</b>, which is 48% less. Nine pairs passed on both versions. In each of them 0.4.0 was cheaper, at 0.37x to 0.69x of the cost and 0.51x on average (geometric mean).</p>
-            <p>Agents on 0.4.0 looked at the screen 847 times instead of 2,963. Their context filled up and had to be summarised in 2 of 12 runs instead of 12 of 12.</p>
+            <p>Agents made the pictures above through the apps' own windows. They come from a benchmark of six hard tasks, each run with two seeds on two earlier versions of deskbox. <b>Full screenshots</b> sent the whole screen at every look. <b>Diffs&nbsp;+ scripts</b>, which made these pictures, sent only what had changed and let agents put many steps in one script.</p>
+            <p>All 12 runs with full screenshots came to <b>$122.97</b> at list price, and all 12 with diffs&nbsp;+ scripts to <b>$64.07</b>, which is 48% less. Nine pairs passed on both versions. In each of them the run with diffs&nbsp;+ scripts was cheaper, at 0.37x to 0.69x of the cost and 0.51x on average (geometric mean).</p>
+            <p>Agents with diffs&nbsp;+ scripts looked at the screen 847 times instead of 2,963. Their context filled up and had to be summarised in 2 of 12 runs instead of 12 of 12.</p>
           </div>
           <div class="chart">
             <div class="measure">
@@ -199,8 +199,8 @@ deskbox down "$id"</code></pre>
               <p class="unit">API list price</p>
             </div>
             <table>
-              <caption class="sr-only">Cost, time and number of looks of each run on deskbox 0.2.0 and 0.4.0</caption>
-              <thead><tr><th scope="col">Task</th><th scope="col" class="seed">Seed</th><th scope="col" class="plot">$0 to $20</th><th scope="col" class="old">0.2.0</th><th scope="col" class="new">0.4.0</th><th scope="col" class="grade">Grade, old&nbsp;/&nbsp;new</th></tr></thead>
+              <caption class="sr-only">Cost, time and number of looks of each run with full screenshots and with diffs + scripts</caption>
+              <thead><tr><th scope="col">Task</th><th scope="col" class="seed">Seed</th><th scope="col" class="plot">$0 to $20</th><th scope="col" class="old">Full screenshots</th><th scope="col" class="new">Diffs&nbsp;+ scripts</th><th scope="col" class="grade">Grade, full&nbsp;/&nbsp;diffs</th></tr></thead>
               <tbody>
             <tr data-cost="18.86 13.03" data-time="135 146" data-looks="318 150"><th scope="rowgroup" rowspan="2">Blender</th><td class="seed">41</td><td class="plot"></td><td class="old">$18.86</td><td class="new">$13.03</td><td class="grade">Pass / Pass</td></tr>
             <tr data-cost="18.11 10.52" data-time="145 151" data-looks="314 169"><td class="seed">42</td><td class="plot"></td><td class="old">$18.11</td><td class="new">$10.52</td><td class="grade">Pass / Pass</td></tr>
@@ -221,12 +221,12 @@ deskbox down "$id"</code></pre>
         <div class="limits">
           <h3>What this does not show</h3>
           <ul>
-            <li><b>That 0.4.0 is more able.</b> Both versions passed 10 of 12 runs, with no fails and two partial grades each (p&nbsp;=&nbsp;1.0).</li>
-            <li><b>That scripts alone save the money.</b> 0.4.0 also sends pictures of only what changed, can wait, and describes its tools differently.</li>
-            <li><b>That it is always faster.</b> Of the nine pairs that both passed, 0.4.0 was faster in six and 4 to 11% slower in three: both Blender pairs, which wait for renders, and one Inkscape pair.</li>
+            <li><b>That agents are more able with diffs&nbsp;+ scripts.</b> Both versions passed 10 of 12 runs, with no fails and two partial grades each (p&nbsp;=&nbsp;1.0).</li>
+            <li><b>That scripts alone save the money.</b> The version with scripts also sent pictures of only what changed, could wait, and described its tools differently.</li>
+            <li><b>That it is always faster.</b> Of the nine pairs that both passed, the run with diffs&nbsp;+ scripts was faster in six and 4 to 11% slower in three: both Blender pairs, which wait for renders, and one Inkscape pair.</li>
             <li><b>That it holds for other models.</b> This was Claude Opus 5.6 at high effort, with two seeds for each task. Costs are API list prices and not a bill, and totals add up the unrounded costs.</li>
           </ul>
-          <p>All 24 runs were audited afterwards. Each one did its work through the real apps, and none was lost or left out. In eight of the 0.4.0 runs, scripts also measured pixels on the screen to find shapes, which the rules allowed.</p>
+          <p>All 24 runs were audited afterwards. Each one did its work through the real apps, and none was lost or left out. In eight of the runs with diffs&nbsp;+ scripts, the scripts also measured pixels on the screen to find shapes, which the rules allowed.</p>
         </div>
       </section>
 
