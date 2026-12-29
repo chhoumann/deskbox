@@ -33,6 +33,7 @@ import signal
 import socket
 import struct
 import subprocess
+import symtable
 import sys
 import tempfile
 import threading
@@ -43,7 +44,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import IO, Annotated, Any, Literal, NamedTuple, cast, get_args, get_origin
 
-VERSION = "0.4.3"
+VERSION = "0.5.0"
 IMAGES = (f"deskbox:{VERSION}", f"ghcr.io/chhoumann/deskbox:{VERSION}")  # built on this host, published
 WIDTH, HEIGHT = 1280, 800  # fixed in image/desktop; small enough that models see it unscaled
 # An agent can be silent for one long foreground command (10 minutes in Claude Code) plus its own
@@ -65,6 +66,21 @@ LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
 VIEWER_LOST_SECONDS = 120  # how long the machine of a viewer may be silent, e.g. while it changes networks
 PARTS = 3  # pictures of one screen at most, for example a control, what it changed and a status line
 MARGIN = 28  # pixels around a change: models read pictures in squares of 28, and a changed digit alone says little
+# When the screen counts as still. Measured in 164 answers to inputs, in 11 desktop apps, a browser, and pages with a
+# text cursor, a clock and a spinner.
+QUIET = 0.8  # seconds. While the apps were idle, the longest pause between two changes was 0.65
+START = 2.0  # seconds for the first change after an input. The slowest took 0.65. 2 instead of 1 cost 0.1 on average
+# Of a CPU, above which an app is at work. A cursor, a clock and a spinner together mostly took 0.03 to 0.07, and pages
+# that draw themselves all the time at least 0.10. Over 0.5 seconds the two overlap.
+WORKING, WORKING_SECONDS = 0.08, 0.8
+WORKING_QUIET = 4.0  # seconds, while an app works. Blender paused for 3.2 while it started
+ROW = 2  # squares of TILE pixels above and below the one with the pointer. A choice: 80 pixels hold a button or a row
+SMALL = 24  # squares of TILE pixels, less than 1% of the screen. A cursor, a clock and a spinner together changed 13
+# Seconds for an app to put the keyboard in a field that was clicked, or to say what it holds. A choice, with room for
+# busy ones: Inkscape took 0.12, and GTK 4 and Qt 0.03.
+ANSWER_SECONDS = 2.0
+STILL_SECONDS = 10  # at most. Everything but a render came to rest within 5
+TILE = 16  # pixels, less than MARGIN: comparing finer would hardly make the pictures smaller
 CPUS = "4"  # software rendering would otherwise take every core of a shared host
 
 
@@ -455,7 +471,7 @@ def lies_on(frame: list[float], window: dict[str, Any]) -> bool:
 
 def tree(state: dict[str, Any]) -> list[Row]:
     """The rows of one window or popup, without those of the app's other windows. look adds these windows to the
-    driver's answer as others, what toplevels says of the app as described, and the window with the keyboard."""
+    driver's answer as others, what accessible says of the app as described, and the window with the keyboard."""
     bounds, title = state["window_bounds"], clean(state.get("window_title", ""))
     others, described = state.get("others", []), state.get("described", [])
     listed = in_order(state)
@@ -599,7 +615,7 @@ def look(desktop: str, window: int) -> tuple[list[dict[str, Any]], dict[str, Any
         only = [row.get("label", "") for row in answer if row["depth"] == 0] == [state.get("window_title", "")]
         if state["others"] and answer and not only:  # rows that can be of another window
             # xprop comes first: when X says who has the keyboard, the app has been told and knows it when it answers.
-            keyboard, described = inside(desktop, "sh", "-c", 'xprop -root _NET_ACTIVE_WINDOW; toplevels "$1"', "sh",
+            keyboard, described = inside(desktop, "sh", "-c", 'xprop -root _NET_ACTIVE_WINDOW; accessible "$1"', "sh",
                                          str(chosen["pid"])).decode().splitlines()
             state["keyboard"] = int(keyboard.split()[-1], 0)  # 0x0 for none
             state["described"] = [(clean(name), frame, active) for name, frame, active in json.loads(described)]
@@ -641,19 +657,23 @@ def screenshot(desktop: str) -> bytes:
 Box = tuple[int, int, int, int]  # left, top, right, bottom
 
 
-def changed(old: bytes, new: bytes) -> list[Box]:
-    """At most PARTS boxes, with a margin, around everything that differs between two screens."""
-    tile = 16  # pixels, less than MARGIN: comparing finer would hardly make the pictures smaller
-    found = set[tuple[int, int]]()
+def tiles(old: bytes, new: bytes, depth: int = 3) -> set[tuple[int, int]]:
+    """The squares of TILE pixels that differ between two screens with this many bytes a pixel."""
+    found, line, step = set[tuple[int, int]](), WIDTH * depth, TILE * depth
     for y in range(HEIGHT):
-        a, b = old[y * WIDTH * 3:(y + 1) * WIDTH * 3], new[y * WIDTH * 3:(y + 1) * WIDTH * 3]
+        a, b = old[y * line:(y + 1) * line], new[y * line:(y + 1) * line]
         if a != b:
-            found |= {(x, y // tile) for x in range(WIDTH // tile)
-                      if a[x * tile * 3:(x + 1) * tile * 3] != b[x * tile * 3:(x + 1) * tile * 3]}
-    boxes = list[Box]()
+            found |= {(x, y // TILE) for x in range(WIDTH // TILE)
+                      if a[x * step:(x + 1) * step] != b[x * step:(x + 1) * step]}
+    return found
+
+
+def around(tiles: set[tuple[int, int]]) -> list[Box]:
+    """At most PARTS boxes, with a margin, around all these squares."""
+    found, boxes = set(tiles), list[Box]()
     while found:  # changes whose margins touch are one box
         group, edge = set[tuple[int, int]](), [found.pop()]
-        reach = 2 * MARGIN // tile
+        reach = 2 * MARGIN // TILE
         while edge:
             x, y = edge.pop()
             group.add((x, y))
@@ -661,8 +681,8 @@ def changed(old: bytes, new: bytes) -> list[Box]:
             found -= near
             edge += near
         xs, ys = [x for x, _ in group], [y for _, y in group]
-        boxes.append((max(0, min(xs) * tile - MARGIN), max(0, min(ys) * tile - MARGIN),
-                      min(WIDTH, (max(xs) + 1) * tile + MARGIN), min(HEIGHT, (max(ys) + 1) * tile + MARGIN)))
+        boxes.append((max(0, min(xs) * TILE - MARGIN), max(0, min(ys) * TILE - MARGIN),
+                      min(WIDTH, (max(xs) + 1) * TILE + MARGIN), min(HEIGHT, (max(ys) + 1) * TILE + MARGIN)))
 
     def joined(a: Box, b: Box) -> Box:
         return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
@@ -695,7 +715,7 @@ def news(desktop: str, screen: bytes, full: bool) -> tuple[str, list[bytes]]:
     last_screens[desktop] = screen
     if not old:
         return "", [picture(screen)]
-    if not (boxes := changed(old, screen)):
+    if not (boxes := around(tiles(old, screen))):
         return "No screenshot: the screen looks exactly as in your last see. see with full shows it again.", []
     if sum(map(area, boxes)) > WIDTH * HEIGHT / 2:  # little to save, and the whole is easier to read
         return "", [picture(screen)]
@@ -709,8 +729,12 @@ def see(
     desktop: Annotated[str, "Desktop id from up"],
     find: Annotated[str, "Only show controls that contain this text (any case), including hidden ones"] = "",
     wait: Annotated[str, "First wait until this text is in a window title or in view in the window"] = "",
-    wait_seconds: Annotated[int, "How long to wait at most, 30 if not given. Without wait: just wait this long first, "
-                                 "e.g. for something to load or settle"] = -1,
+    wait_seconds: Annotated[int, "How long to wait at most, 30 if not given, 10 with still. Alone: just wait this long "
+                                 "first"] = -1,
+    still: Annotated[bool, "First wait until the screen has reacted to your last input and come to rest. Says what it "
+                           "saw. After a menu, a dialog or typed text, and if a load can pause, use wait"] = False,
+    quiet_ms: Annotated[int, f"With still: how long nothing may move, {QUIET * 1000:g} if not given"
+                        ] = round(QUIET * 1000),
     window: Annotated[int, "Read this window id instead of the front one"] = 0,
     all: Annotated[bool, "Also list controls that are not in view: closed menus, other tabs, scrolled away"] = False,
     save: Annotated[str, "Write the screenshot to this PNG file on the host"] = "",
@@ -724,7 +748,14 @@ def see(
     wait reads the screen again and again, about once a second in a large app, so it can miss a message that
     shows only briefly. Check what the message announces instead, such as the saved file."""
     path = output_file(save) if save else None
-    if not wait:
+    told = ""
+    if still:
+        if wait:
+            raise Problem("Use wait or still, not both.")
+        told = inside(desktop, "python3", "-c", Path(__file__).read_text(), "still", str(quiet_ms / 1000),
+                      str(STILL_SECONDS if wait_seconds < 0 else wait_seconds)).decode()
+        wait_seconds = 0
+    elif not wait:
         time.sleep(max(0, wait_seconds))
     elif wait_seconds < 0:  # 0 looks once
         wait_seconds = 30
@@ -741,7 +772,7 @@ def see(
         path.write_bytes(picture(screen))
     part, pictures = news(desktop, screen, full) if server_mode else ("", list[bytes]())
 
-    lines = ["Windows, front first:", *(map(describe, windows) if windows else ["(none)"])]
+    lines = [*([told] if told else []), "Windows, front first:", *(map(describe, windows) if windows else ["(none)"])]
     if chosen:
         lines += [f"Controls of {chosen['title']!r}:", *([note] if note else [])]
         shown = [r for r in found if find.lower() in r[0].lower()] if find else [r for r in found if all or r[1]]
@@ -864,16 +895,23 @@ def script(
     """Run a small Python script in the desktop. Worth it when things move or must be answered within a second, or
     when the same steps repeat many times. Otherwise use the other tools. Returns what it prints and, like see, the
     screenshot of what changed.
+    Functions that you define stay for later scripts in this desktop, with the constants they use, so define each helper
+    once.
     An error names the line, so you can go on from there. No imports, try or classes; math is there. A point is
     (x, y) in pixels of the whole screen, or one of the things found. Colors "#rrggbb", regions (x, y, width, height).
     controls(text="") -> [{"text", "x", "y"}], the controls in view that contain text. Reads the whole window, which
     can take seconds on a busy computer: then give the script more seconds
     wait_for(text, seconds=10) -> the control or window with this text
+    still(quiet=0.8, seconds=10) waits until the screen has reacted to the last input and come to rest, in place of a
+    guessed sleep of a second or more. After a menu, a dialog or typed text, and if a load can pause, wait_for the
+    result instead. -> {"state", "text"}: settled, unchanged, busy (an app still computes) or timeout
     blobs(color, region=screen, tolerance=16) -> [{"x", "y", "w", "h", "pixels"}], areas by size, x, y the center
     pixel(point) -> color; grab(region) -> pixels, to compare
     click(point, button="left", count=1); move(point); scroll(point, steps), down > 0
     drag([point, ...], seconds=0.5) in one stroke; key("ctrl+a", "Return"); key_down(k); key_up(k)
     type(text), which is refused while a key such as shift is held down
+    fill_field(point, text) replaces what a text field holds, without tabs -> True if the app confirms it, False if it
+    cannot tell
     sleep(seconds); now()"""
     if not 1 <= seconds <= SCRIPT_SECONDS:
         raise Problem(f"seconds must be between 1 and {SCRIPT_SECONDS}. Nothing was sent.")
@@ -1042,11 +1080,12 @@ class Timeout(Exception):
     pass
 
 
-def compiled(code: str) -> Any:
+def parsed(code: str) -> ast.Module:
     """Refuses everything that could reach outside the functions a script gets. Without attributes other than METHODS,
     and without imports, no value leads to a file, a process or the network."""
     try:
         tree = ast.parse(code, "script")
+        compile(tree, "script", "exec")  # finds more, such as a return outside a function
     except SyntaxError as error:
         raise Problem(f"Line {error.lineno}: {error.msg}. Nothing was sent.") from None
     except (ValueError, RecursionError, MemoryError) as error:  # a null character, or nested too deeply
@@ -1062,7 +1101,84 @@ def compiled(code: str) -> Any:
             what = name
         if what:
             raise Problem(f"Line {getattr(node, 'lineno', '?')}: {what} is not available in scripts. Nothing was sent.")
-    return compile(tree, "script", "exec")
+    return tree
+
+
+HELPERS = Path("/tmp/deskbox-helpers")  # in the desktop: a file for each function that scripts defined
+
+
+# What changes a list, dict or set in place.
+CHANGES = {*"append extend insert pop remove sort reverse clear update setdefault add discard".split()}
+
+
+def constants(tree: ast.Module) -> dict[str, ast.stmt]:
+    """What a script sets once, outside its functions, to a plain value, and never changes."""
+    outside: list[ast.AST] = [*tree.body]
+    for node in outside:  # grows
+        if not isinstance(node, (ast.FunctionDef, ast.Lambda)):
+            outside += ast.iter_child_nodes(node)
+    given = [node.id for node in outside if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]
+    changed = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.value, ast.Name):
+            if node.attr in CHANGES if isinstance(node, ast.Attribute) else isinstance(node.ctx, ast.Store):
+                changed.add(node.value.id)
+    found = dict[str, ast.stmt]()
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value and plain(node.value):
+            names = [name.id if isinstance(name, ast.Name) else ""
+                     for name in (node.targets if isinstance(node, ast.Assign) else [node.target])]
+            if all(given.count(name) == 1 and name not in changed for name in names):  # the line stays as a whole
+                found |= dict.fromkeys(names, node)
+    return found
+
+
+def plain(node: ast.expr) -> bool:
+    with contextlib.suppress(ValueError, TypeError):
+        ast.literal_eval(node)
+        return True
+    return False
+
+
+def globals_of(table: symtable.SymbolTable) -> set[str]:
+    """The names that a function and those in it take from outside, or that its default values use."""
+    outer = table.get_type() == "module"
+    return {symbol.get_name() for symbol in table.get_symbols()
+            if symbol.is_global() or outer and symbol.is_referenced()}.union(*map(globals_of, table.get_children()))
+
+
+def keep(tree: ast.Module) -> list[str]:
+    """Saves the functions of a script for later ones, and says which do not stay. This happens before the script runs,
+    so it does not matter how that ends. The newest function of a name counts.
+    Each is saved inside a function that holds the constants it uses, so they are its own. Loading it computes nothing
+    but plain values, and gives a name to nothing but the function."""
+    HELPERS.mkdir(exist_ok=True)
+    fixed, notes = constants(tree), list[str]()
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for name, original in functions.items():
+        function = cast(ast.FunctionDef, ast.parse(ast.unparse(original)).body[0])
+        function.returns = None  # annotations would be computed too
+        for argument in (node for node in ast.walk(function.args) if isinstance(node, ast.arg)):
+            argument.annotation = None
+        file, why = HELPERS / f"{name}.py", ""
+        if name in (*dir(Hands), *BUILTINS, "print", "math"):
+            why = "scripts already have a function of that name"
+        elif function.decorator_list:
+            why = "it has a decorator"
+        elif not all(plain(value) or isinstance(value, ast.Name) and value.id in fixed
+                     for value in (*function.args.defaults, *function.args.kw_defaults) if value):
+            why = "one of its default values is computed"
+        if why:
+            notes.append(f"{name} does not stay for later scripts: {why}.")
+            file.unlink(missing_ok=True)  # an older one would answer in its place
+            continue
+        used = globals_of(symtable.symtable(ast.unparse(function), "script", "exec"))
+        made = ast.parse(f"def {name}():\n    return {name}\n{name} = {name}()")
+        cast(ast.FunctionDef, made.body[0]).body[:0] = [*(fixed[n] for n in fixed if n in used), function]
+        part = file.with_suffix(f".{os.getpid()}")
+        part.write_text(ast.unparse(made))
+        part.replace(file)
+    return notes
 
 
 def rgb(color: str) -> tuple[int, int, int]:
@@ -1098,12 +1214,19 @@ class Hands:
         self._screen = helper("grab")
         self._held: dict[str, list[int]] = {}
         self._sent: list[str] = []
+        self._notes: list[str] = []  # what the caller must know even if the script does not print it
+        self._unread: list[str] = []  # fields that were filled, but whose app does not say what they hold
 
-    def _log(self, text: str) -> None:
+    def _line(self) -> int:
         frame = sys._getframe()
         while frame.f_back and frame.f_code.co_filename != "script":
             frame = frame.f_back
-        self._sent.append(f"line {frame.f_lineno}: {text}")
+        return frame.f_lineno
+
+    def _log(self, text: str) -> None:
+        """Comes before every input."""
+        self._screen.remember()
+        self._sent.append(f"line {self._line()}: {text}")
 
     def _release(self) -> None:
         for number in (1, 2, 3):
@@ -1133,6 +1256,72 @@ class Hands:
             if time.monotonic() > deadline:
                 raise Problem(f"{text!r} did not appear within {seconds} seconds")
             time.sleep(0.05)
+
+    def still(self, quiet: float = QUIET, seconds: float = STILL_SECONDS) -> dict[str, str]:
+        if not 0 < quiet <= seconds <= SCRIPT_SECONDS:
+            raise Problem(f"The quiet time must be more than 0 and at most the {seconds} seconds of the whole wait, "
+                          f"and these at most {SCRIPT_SECONDS}.")
+        start = time.monotonic()
+        input_at = start - self._screen.idle()
+        before = self._screen.before()  # None if there was no input yet
+        row = self._screen.pointer()[1] // TILE
+
+        def answered(screen: bytes) -> bool:
+            """Whether more has changed than a control under the pointer, which often lights up long before the app
+            has done what it was told to. Buttons, fields and rows of lists are at most 2 * ROW + 1 squares high."""
+            return before is None or sum(abs(y - row) > ROW for _, y in tiles(before, screen, 4)) > SMALL
+
+        # Everything is compared with the screen after the last large change, and not with the one just before. So a
+        # cursor, a clock or a spinner stays one small difference, and slow progress adds up to a large one.
+        rest = seen = self._screen.screen()
+        since, small, most = start, set[tuple[int, int]](), 0
+        spread = start  # when something small last took up more room than before: progress does so again and again
+        began = answered(seen)
+        work = [(start, worked())]
+        while True:
+            time.sleep(0.05)
+            now, screen = time.monotonic(), self._screen.screen()
+            if screen != seen:
+                seen, moved = screen, tiles(rest, screen, 4)
+                if len(moved) > SMALL:
+                    rest, since, spread, small, most = screen, now, now, set(), 0
+                    began = began or answered(screen)
+                else:
+                    # What blinks comes back to its place, so that counts on. What moves along leaves it for the next.
+                    small = moved | {(x, y) for x, y in small if not moved & {
+                        (x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}}
+                    if len(small) > most:
+                        most, spread = len(small), now
+            work = [*(point for point in work if point[0] >= now - WORKING_SECONDS), (now, worked())]
+            busy = (work[-1][1] - work[0][1]) / (now - work[0][0]) >= WORKING if len(work) > 1 else True
+            calm = now - since
+            if now - spread >= quiet and (began or now - input_at >= START) and not busy:
+                state = "settled" if began else "unchanged"
+            elif calm >= max(quiet, WORKING_QUIET) and busy:
+                state = "busy"
+            elif now - start >= seconds:
+                state = "timeout"
+            else:
+                continue
+            break
+        changed = tiles(before, seen, 4) if before else set()
+        only = f"only something small or under the pointer, at {centers(changed)}," if changed else "nothing"
+        but = f"apart from something small at {centers(small)}, " if small else ""
+        text = {"settled": f"Settled: {but}the screen has been still for {calm:.1f} s and the apps are idle.",
+                "unchanged": f"Unchanged: {only} has changed since your last input, {now - input_at:.1f} s ago.",
+                "busy": f"Busy: {but}the screen has been still for {calm:.1f} s, but an app is at work.",
+                "timeout": f"Timeout: not settled after {seconds:g} s. The last change was {calm:.1f} s ago."}[state]
+        if began and before:
+            share = round(100 * len(changed) * TILE * TILE / (WIDTH * HEIGHT))
+            text += f" {f'{share}%' if share else 'Under 1%'} of it differs from before your last input"
+            text += f", the last change {since - input_at:.1f} s after it." if since > start else "."
+        elif before and state != "unchanged":
+            text += f" So far {only} has changed since your last input."
+        if small and state in ("settled", "timeout"):
+            text += f" What moves at {centers(small)} can be a cursor, a clock, or progress that goes on."
+        if state != "settled":
+            self._notes.append(f"line {self._line()}, still: {text}")
+        return {"state": state, "text": text}
 
     def grab(self, region: Region) -> bytes:
         x, y, width, height = map(round, region)
@@ -1238,12 +1427,94 @@ class Hands:
 
     def type(self, text: str) -> None:
         self._log(f"type {text[:40]!r}")
+        self._enter(text)
+
+    def _enter(self, text: str) -> None:
         # Cua Driver changes the keyboard for letters without a key, and back afterwards. While Chromium reads a changed
         # keyboard, it handles keys before a click that was sent ahead of them, and the text lands in another field.
         pause = 0.0 if all(self._keys.has_key(character) for character in text) else CHANGED
         time.sleep(pause)
         type_(HERE, text)
         time.sleep(pause)
+
+    def _field(self, x: float, y: float) -> dict[str, Any] | None:
+        """What has the keyboard after a click there, or None if the front app does not describe itself."""
+        if not (window := windows_of(HERE)[:1]):
+            return {"role": "", "field": False}
+        at = [str(round(n)) for n in (window[0]["pid"], x, y, window[0]["x"], window[0]["y"])]
+        found: dict[str, Any] | None = json.loads(inside(HERE, "accessible", "field", *at))
+        return found
+
+    def fill_field(self, at: Place, text: str) -> bool:
+        if "\t" in text:
+            raise Problem("Nothing was typed, because a tab moves the keyboard to the next field. Fill each field by "
+                          "itself. In a text area where a tab is a character, use click, key and type")
+        x, y = spot(at)
+        self.click(at)
+        deadline = time.monotonic() + ANSWER_SECONDS
+        if (field := self._field(x, y)) and not field["role"]:
+            look(HERE, 0)  # Chromium describes its pages only after somebody has read them
+        while (field := self._field(x, y)) and not field["field"]:
+            if time.monotonic() > deadline:
+                has = f"the {field['role']} {shorten(field['name'], LINE)!r}" if field["role"] else "nothing"
+                raise Problem(f"Nothing was typed. After a click at {x:g},{y:g} the keyboard should be in a text field "
+                              f"at that point, but {has} has it. Give a point in the field itself. If the app draws "
+                              "the field without describing it, use click, key and type")
+            time.sleep(0.05)
+        if "\n" in text and not (field and field["lines"]):
+            raise Problem(f"Nothing was typed, because the field at {x:g},{y:g} is not known to take several lines, "
+                          "and Return can send off a form. Fill it with one line, or use click, key and type")
+        self.key("ctrl+a")
+        hidden = bool(field and field["hidden"])
+        if hidden or not text:
+            self.key("Delete")
+        if hidden and text:  # of a password only the length can be checked, and the old one can have the same
+            self._holds(x, y, "")
+        if text:
+            self._log(f"type {len(text)} characters")
+            self._enter(text)
+        if field and self._holds(x, y, text):
+            return True
+        self._unread.append(f"{x:g},{y:g} (line {self._line()})")
+        return False
+
+    def _holds(self, x: float, y: float, text: str) -> bool:
+        """Whether the field there has taken over this text. False if the app does not say what the field holds."""
+        deadline = time.monotonic() + ANSWER_SECONDS
+        while True:
+            field = self._field(x, y) or {"field": False}
+            if not field["field"]:
+                holds = "lost the keyboard, so its value cannot be read"
+            elif field["hidden"]:
+                holds = f"holds {field['length']} characters instead of {len(text)}" * (field["length"] != len(text))
+            elif field["text"] is None:
+                return False
+            else:
+                same = field["text"] in (text, text + "\n")  # Chromium adds a line break to some texts, also to none
+                holds = "" if same else f"holds {shorten(field['text'], LINE)!r} instead of the text"
+            if not holds:
+                return True
+            if time.monotonic() > deadline:
+                raise Problem(f"The field at {x:g},{y:g} {holds}")
+            time.sleep(0.05)
+
+
+def worked() -> float:
+    """The CPU seconds that the programs in the desktop have used so far, with those that they started and that ended.
+    Without this process and what draws, records and shows the screen."""
+    recorder = Path("/tmp/record.pid")
+    ours = {str(os.getpid()), recorder.read_text().strip() if recorder.exists() else ""}
+    ticks = 0
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):  # it has ended
+            name, _, numbers = stat.read_text().partition("(")[2].rpartition(") ")
+            if stat.parent.name not in ours and name not in ("Xvfb", "x11vnc"):
+                ticks += sum(map(int, numbers.split()[11:15]))
+    return ticks / os.sysconf("SC_CLK_TCK")
+
+
+def centers(changed: set[tuple[int, int]]) -> str:
+    return " and ".join(f"{(left + right) // 2},{(top + bottom) // 2}" for left, top, right, bottom in around(changed))
 
 
 def shorten(text: str, limit: int, left_out: int = 0) -> str:
@@ -1252,6 +1523,10 @@ def shorten(text: str, limit: int, left_out: int = 0) -> str:
         return text
     head, tail = text[:limit // 2], text[-(limit // 2):]
     return f"{head}\n({len(text) - len(head) - len(tail) + left_out} characters left out)\n{tail}"
+
+
+def quoted(source: str, line: int | None) -> str:
+    return repr(shorten(source.splitlines()[(line or 1) - 1].strip(), LINE))
 
 
 class Output:
@@ -1270,9 +1545,10 @@ class Output:
 def run_script(code: str, seconds: int) -> None:
     """Runs in the desktop. All that a script can say leaves through one of the calls of shorten here."""
     try:
-        program = compiled(code)
+        tree = parsed(code)
     except Problem as problem:
         sys.exit(shorten(str(problem), PRINTED))
+    not_kept = keep(tree)
     hands, output = Hands(), Output()
     names = {name: getattr(hands, name) for name in dir(hands) if not name.startswith("_")}
 
@@ -1282,13 +1558,27 @@ def run_script(code: str, seconds: int) -> None:
     signal.signal(signal.SIGALRM, stop)
     signal.alarm(seconds)
     stopped = ""
+    known = {**names, "print": output.print, "math": math, "__builtins__": BUILTINS}
+    sources, parts = {"script": code}, [tree]
+    for part in parts:  # grows by the functions of earlier scripts that this one names, and those that they name
+        for name in {node.id for node in ast.walk(part) if isinstance(node, ast.Name)}:
+            file = HELPERS / f"{name}.py"
+            if file.name not in sources and file.exists():
+                sources[file.name] = file.read_text()
+                parts.append(ast.parse(sources[file.name]))
+                exec(compile(parts[-1], file.name, "exec"), known)
+    quotable = not any("fill_field" in source for source in sources.values())  # a line can hold a password
     try:
-        exec(program, {**names, "print": output.print, "math": math, "__builtins__": BUILTINS})
+        exec(compile(tree, "script", "exec"), known)
     except (Exception, SystemExit) as error:
-        lines = [frame.lineno for frame in traceback.extract_tb(error.__traceback__) if frame.filename == "script"]
+        frames = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename in sources]
+        inner = [frame for frame in frames if frame.filename == "script"][-1:]
+        if frames[-1:] != inner:  # in a function that an earlier script defined
+            inner.append(frames[-1])
         kind = "" if isinstance(error, (Problem, Timeout, SystemExit)) else f"{type(error).__name__}: "
-        line = code.splitlines()[(lines[-1] or 1) - 1].strip() if lines else ""
-        where = f"line {lines[-1]}, {shorten(line, LINE)!r}" if lines else "the start"
+        places = [(f"line {frame.lineno}" if frame.filename == "script" else frame.name) + (
+            f", {quoted(sources[frame.filename], frame.lineno)}" if quotable else "") for frame in inner]
+        where = ", in ".join(places) or "the start"
         sent = "; ".join(shorten(item, LINE) for item in hands._sent[-5:]) or "nothing"
         why = f"{kind}{error}".replace(" Nothing was sent.", "")  # true for this step, not for those before it
         stopped = (f"Stopped at {where}: {shorten(why, PRINTED // 4)}\n"
@@ -1296,7 +1586,13 @@ def run_script(code: str, seconds: int) -> None:
     finally:
         signal.alarm(0)
         hands._release()
-    said = shorten(output.kept, PRINTED - len(stopped), output.left_out)
+    hands._notes += not_kept
+    if hands._unread:
+        hands._notes.append("The app does not say what these fields hold, so check them in the screenshot: "
+                            + ", ".join(hands._unread))
+    notes = shorten("".join(f"Note: {note}\n" for note in hands._notes), PRINTED // 4)
+    said = shorten(output.kept, PRINTED - len(stopped) - len(notes), output.left_out)
+    said += "\n" * bool(notes and said and not said.endswith("\n")) + notes
     if stopped:
         sys.exit(f"{stopped}\n{said}")
     sys.stdout.write(said)
@@ -1513,6 +1809,12 @@ def run() -> None:
         in_desktop = True
         Path("/proc/self/oom_score_adj").write_text("1000")  # when memory runs out, end the script and not the app
         return run_script(sys.stdin.read(), int(sys.argv[2]))
+    if sys.argv[1:2] == ["still"]:  # started by see, in the desktop
+        in_desktop = True
+        try:
+            return print(Hands().still(float(sys.argv[2]), float(sys.argv[3]))["text"], end="")
+        except Problem as problem:
+            sys.exit(str(problem))
     if sys.argv[1:2] == ["bridge"]:  # started by view
         return asyncio.run(bridge(sys.argv[2], sys.argv[3], int(sys.argv[4])))
     args = vars(parser.parse_args())

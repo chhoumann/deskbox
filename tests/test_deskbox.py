@@ -45,6 +45,10 @@ def run(*args: str, ok: bool = True) -> str:
     return (done.stdout + done.stderr).strip()
 
 
+def changed(old: bytes, new: bytes) -> list[tuple[int, int, int, int]]:
+    return deskbox.around(deskbox.tiles(old, new))
+
+
 def exists(desktop: str) -> bool:
     return bool(deskbox.docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
 
@@ -115,6 +119,11 @@ class Client:
 
 class Pure(unittest.TestCase):
     """No desktop needed. The trees are ones that Cua Driver really returned, shortened."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.helpers = Path(folder.name, "helpers")
 
     def answer(self, title, bounds, *rows, **more):
         """Rows are (indent, index or None, role, label, frame, index of the parent, {other fields}), as the driver
@@ -319,7 +328,7 @@ class Pure(unittest.TestCase):
 
     def listed_for_each(self, windows, described, answer, keyboard=0):
         """The buttons that look lists for each window of an app, front first. Windows are (title, x, y, width,
-        height), answer gives the driver's rows for one of them, described is what toplevels prints, and keyboard is
+        height), answer gives the driver's rows for one of them, described is what accessible prints, and keyboard is
         the window that has it."""
         windows = [{"window_id": 0x600003 + number, "pid": 7, "is_on_screen": True,
                     **dict(zip(("title", "x", "y", "width", "height"), window))}
@@ -406,7 +415,7 @@ class Pure(unittest.TestCase):
                  [["", (300, 200, 502, 325), False], ["", (300, 200, 502, 325), True]], button),
                 ("one without a name, whose rows follow those of another", ("app.py", "Doc"), (front, near),
                  [["Doc", (320, 220, 502, 325), False], ["", (300, 200, 502, 325), True]], [doc, *button]),
-                ("a busy app gave toplevels no answer", ("app.py", "app.py"), (front, near), [], button),
+                ("a busy app gave accessible no answer", ("app.py", "app.py"), (front, near), [], button),
                 ("the same next to one with a title", ("app.py", "Doc"), (front, near), [], [doc, *button]),
                 ("the app calls it like the other one", ("Two", "Doc"), (near, near),
                  [["Doc", doc[4], False]], [doc, *button])):
@@ -444,14 +453,14 @@ class Pure(unittest.TestCase):
 
     def test_changes_far_apart_get_a_box_each_and_near_ones_share_one(self):
         old = self.screen()
-        self.assertEqual(deskbox.changed(old, old), [])
-        self.assertEqual(deskbox.changed(old, self.screen((100, 50), (1279, 799))),
+        self.assertEqual(changed(old, old), [])
+        self.assertEqual(changed(old, self.screen((100, 50), (1279, 799))),
                          [(68, 20, 140, 92), (1236, 756, 1280, 800)])
-        self.assertEqual(deskbox.changed(old, self.screen((100, 104), (150, 104))), [(68, 68, 188, 140)])
+        self.assertEqual(changed(old, self.screen((100, 104), (150, 104))), [(68, 68, 188, 140)])
 
     def test_every_change_is_in_one_of_at_most_three_boxes(self):
         points = [(40, 40), (640, 60), (1200, 80), (50, 700), (700, 720)]
-        boxes = deskbox.changed(self.screen(), self.screen(*points))
+        boxes = changed(self.screen(), self.screen(*points))
         self.assertEqual(len(boxes), 3)
         for x, y in points:
             self.assertTrue(any(left <= x < right and top <= y < bottom for left, top, right, bottom in boxes))
@@ -540,17 +549,18 @@ class Pure(unittest.TestCase):
                      "with a: pass", "def f(): yield 1", "def __builtins__(): pass",
                      "match 1:\n case int(real=x): pass", "print(1"):
             with self.assertRaisesRegex(deskbox.Problem, "Line 1.*Nothing was sent|Line 2.*Nothing was sent", msg=code):
-                deskbox.compiled(code)
+                deskbox.parsed(code)
         self.assertNotIn("open", deskbox.BUILTINS)
         self.assertNotIn("getattr", deskbox.BUILTINS)
-        deskbox.compiled("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
+        deskbox.parsed("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
 
     def said(self, code: str, controls: list[tuple[str, str]] = []) -> tuple[bool, str]:
         """Runs a script without a desktop. Returns whether it ended well, and all that it would send back."""
 
         class Hands(deskbox.Hands):
             def __init__(self):
-                self._sent, self._keys = [], mock.Mock()
+                with mock.patch.object(deskbox, "helper"):
+                    super().__init__()
                 self._keys.press.side_effect = lambda keys, hold: sys.exit(f"Unknown key: {keys[0]}")
 
             def _release(self):
@@ -559,6 +569,7 @@ class Pure(unittest.TestCase):
         out = io.StringIO()
         with (mock.patch.object(deskbox, "Hands", Hands), mock.patch.object(deskbox, "windows_of", return_value=[]),
               mock.patch.object(deskbox, "look", return_value=([], None, controls, "")),
+              mock.patch.object(deskbox, "HELPERS", self.helpers),
               contextlib.redirect_stdout(out)):
             try:
                 deskbox.run_script(code, 20)
@@ -603,6 +614,86 @@ class Pure(unittest.TestCase):
             self.assertLessEqual(len(text), deskbox.PRINTED + 100, code[:40])  # 100 for the notes of what is left out
         for code in ("key('b' * 10 ** 7)", "print('a' * 10 ** 7)\nassert False, 'b' * 10 ** 7"):
             self.assertRegex(self.said(code)[1], r"^Stopped at line \d, .*[^\0]* inputs were sent")
+
+    def rested(self, screens: list[tuple[float, bytes]], work=lambda at: 0.0, **options) -> tuple[str, str, float]:
+        """How still ends when the screen shows these pictures from these seconds on, counted from the last input. It is
+        called 0.1 s later. The first one is the screen before the input. work tells the CPU seconds until then."""
+        clock = mock.Mock(now=100.1)
+        clock.monotonic.side_effect = lambda: clock.now
+        clock.sleep.side_effect = lambda seconds: setattr(clock, "now", clock.now + seconds)
+        with mock.patch.object(deskbox, "helper"):
+            hands = deskbox.Hands()
+        hands._screen.pointer.return_value = (300, 700)
+        hands._screen.idle.side_effect = lambda: clock.now - 100
+        hands._screen.before.return_value = screens[0][1]
+        hands._screen.screen.side_effect = lambda: [s for at, s in screens if at <= clock.now - 100][-1]
+        with (mock.patch.object(deskbox, "time", clock),
+              mock.patch.object(deskbox, "worked", lambda: work(clock.now - 100))):
+            seen = hands.still(**options)
+        return seen["state"], seen["text"], clock.now - 100
+
+    def test_still_waits_until_the_answer_to_an_input_is_over(self):
+        first, blink, half, whole = (self.shown(*boxes) for boxes in
+                                     ([], [(5, 5, 1, 2)], [(20, 5, 30, 10)], [(20, 5, 30, 30)]))
+        lit = self.shown((5, 42, 40, 3))  # the button that was clicked
+        cursor = [(at / 10, blink if at // 5 % 2 else first) for at in range(0, 200, 5)]  # changes every 0.5 s
+        endless = [(n / 5, (half, whole)[n % 2]) for n in range(1, 100)]
+        for name, screens, state, soonest, latest in (
+                ("a fast answer", [(0, first), (0.05, whole)], "settled", 0.9, 1.1),
+                ("no answer", [(0, first)], "unchanged", 2, 2.2),
+                ("a cursor alone is no answer", cursor, "unchanged", 2, 2.2),
+                ("a cursor blinks until a late answer", [*cursor[:4], (1.9, whole)], "settled", 2.7, 2.9),
+                ("a button that lights up is no answer", [(0, first), (0.05, lit), (1.9, whole)], "settled", 2.7, 2.9),
+                ("two steps", [(0, first), (0.2, half), (0.9, whole)], "settled", 1.7, 1.9),
+                ("it never ends", [(0, first), *endless], "timeout", 10, 10.2)):
+            with self.subTest(name):
+                ended, text, at = self.rested(screens)
+                self.assertEqual(ended, state, text)
+                self.assertTrue(soonest <= at <= latest, f"it came back {at:.2f} s after the input")
+
+    def test_still_adds_up_slow_progress(self):
+        """Each step of a progress bar is as small as a cursor, but it is at a new place."""
+        for height, pixels_a_second in ((1, 80), (3, 80), (1, 25)):
+            with self.subTest(height=height, pixels_a_second=pixels_a_second):
+                step = 16 / pixels_a_second
+                bar = [(n * step, self.shown((5, 5, 1 + n, height))) for n in range(26)]
+                state, text, at = self.rested(bar, seconds=30)
+                self.assertEqual(state, "settled", text)
+                self.assertGreater(at, 25 * step, "the bar was still growing")
+
+    def test_still_waits_for_what_grows_and_not_for_what_moves_along(self):
+        first, note = self.shown(), (20, 5, 30, 10)
+        def cursor(at): return [(5, 5, 1, 2)] if int(at * 2) % 2 else []
+        for name, moving, end in (
+                ("a bar beside a cursor", lambda at: [(30, 30, 1 + int(at * 2), 1), *cursor(at)], 6),
+                ("a block that goes round", lambda at: [(30 + int(at * 2.5) % 19, 30, 2, 1)], 0),
+                ("a block beside a cursor", lambda at: [(30 + int(at * 2.5) % 19, 30, 2, 1), *cursor(at)], 0)):
+            with self.subTest(name):
+                screens = [(0, first), *((n / 10, self.shown(note, *moving(n / 10))) for n in range(1, 60))]
+                state, text, at = self.rested([*screens, (6, self.shown(note, (2, 40, 60, 5)))])
+                self.assertEqual(state, "settled", text)
+                self.assertTrue(at > end if end else at < 2.5, f"it came back after {at:.1f} s")
+
+    def test_still_does_not_trust_a_quiet_screen_while_an_app_works(self):
+        first, note, whole = self.shown(), self.shown((20, 5, 30, 10)), self.shown((20, 5, 30, 30))
+        screens = [(0, first), (0.05, note), (2.5, whole)]
+        state, text, at = self.rested(screens, lambda at: min(at, 2.5))
+        self.assertEqual(state, "settled", text)
+        self.assertGreater(at, 3.2, "it came back in the pause, with the old picture")
+        state, text, at = self.rested(screens[:2], lambda at: at)
+        self.assertEqual(state, "busy", text)
+        self.assertTrue(4 <= at <= 4.3, "an app that always works must not hold it until the time is over")
+        for share, state in ((0.06, "settled"), (0.11, "busy")):  # a spinner, and a page that draws itself all the time
+            self.assertEqual(self.rested(screens[:2], lambda at, share=share: share * at)[0], state, share)
+        self.assertIn("So far nothing has changed since your last input", self.rested(screens[:1], lambda at: at)[1])
+
+    def shown(self, *boxes: tuple[int, int, int, int]) -> bytes:
+        """A screen with these boxes of squares: left, top, width and height."""
+        screen = bytearray(1280 * 800 * 4)
+        for left, top, width, height in boxes:
+            for y in range(top * 16, (top + height) * 16):
+                screen[(y * 1280 + left * 16) * 4:(y * 1280 + (left + width) * 16) * 4] = b"\xff" * (width * 64)
+        return bytes(screen)
 
     def test_blobs_are_the_connected_areas_of_a_color(self):
         picture = ["#.#...", "#.#..#", "###.#.", "......"]  # a U whose arms meet late, and two dots at a corner
@@ -670,6 +761,264 @@ class Script(unittest.TestCase):
         self.assertIn("Stopped at line 2", text)
         self.assertIn("no such control", text)
         self.assertIn("row 1", text)
+
+
+    def test_a_field_that_the_app_does_not_describe_is_not_called_filled(self):
+        text, events = self.events("print(fill_field((300, 300), 'ab'))")
+        self.assertEqual(text, "False\nNote: The app does not say what these fields hold, so check them in the "
+                               "screenshot: 300,300 (line 1)")
+        typed = re.findall(r"KeyPress .*?keysym \w+, (\w+)", "\n".join(events), re.S)
+        self.assertEqual(typed, ["Control_L", "a", "a", "b"])
+
+
+class Helpers(unittest.TestCase):
+    """In a desktop, because its Python is the one that saves and loads them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def setUp(self):
+        run("exec", self.desktop, "sh", "-c", "rm -rf /tmp/deskbox-helpers")
+
+    def script(self, *lines: str, ok: bool = True) -> str:
+        return run("script", self.desktop, "\n".join(lines), ok=ok)
+
+    def test_a_function_stays_for_later_scripts(self):
+        self.script("PLACE = 'Aarhus'", "def greet(name='you', *, times=-1):", "    return f'{name} in {PLACE}'")
+        self.assertEqual(self.script("print(greet())"), "you in Aarhus")
+        self.script("def shout(): return greet().upper()")
+        self.assertEqual(self.script("print(shout())"), "YOU IN AARHUS", "one helper can use another")
+
+    def test_the_newest_function_of_a_name_counts(self):
+        self.script("def one(): return 'first'", "def both(): return one()")
+        self.assertEqual(self.script("def one(): return 'second'", "print(both())"), "second")
+        self.assertEqual(self.script("print(one(), both())"), "second second")
+        self.script("def one(at=now()): return 'third'")
+        self.assertIn("name 'one' is not defined", self.script("print(one())", ok=False), "the old one answers instead")
+
+    def test_a_function_stays_however_its_script_ends(self):
+        self.script("assert False, 'stopped'", "def after(): return 'kept'", ok=False)
+        self.assertEqual(self.script("print(after())"), "kept")
+        for refused in ("import os", "return 1"):
+            self.assertIn("Line 2: ", self.script("def refused(): return 1", refused, ok=False))
+        self.assertIn("name 'refused' is not defined", self.script("refused()", ok=False), "that script never ran")
+
+    def test_a_function_that_needs_something_else_breaks_no_other_script(self):
+        self.script("def go(at: Point): return at", ok=False)
+        self.assertEqual(self.script("print('unrelated')"), "unrelated")
+        self.assertEqual(self.script("print(go(1))"), "1")
+        self.assertIn("(1, 2)", self.script("Point = tuple", "def al(p: Point): return p", "print(al((1, 2)))"))
+
+    def test_what_stays_never_acts_by_itself(self):
+        self.script("def quiet(x: print('acted') = 1, *y: print('acted')) -> print('acted'): return x")
+        self.assertEqual(self.script("print(quiet())"), "1")
+
+    def test_each_function_has_constants_of_its_own(self):
+        self.script("STEP = 5", "def left(by=STEP): return STEP, by")
+        self.script("STEP = 50", "def zoom(): return STEP")
+        self.assertEqual(self.script("STEP = 7", "print(left(), zoom())"), "(5, 5) 50")
+        self.script("move = 7", "def nudge(x): return x + move")
+        self.assertEqual(self.script("print(nudge(1))", "move((5, 5))"), "8", "the function move of scripts is gone")
+
+    def test_a_script_is_told_which_function_does_not_stay(self):
+        for lines, note in (
+                (["def soon(at=now()): return at"], "soon does not stay for later scripts: one of its default"),
+                (["def click(at): return at"], "click does not stay for later scripts: scripts already have"),
+                (["def same(f): return f", "@same", "def odd(): return 1"], "odd does not stay for later scripts: it")):
+            with self.subTest(lines[-1]):
+                self.assertIn(f"Note: {note}", self.script(*lines))
+
+    def test_a_script_prints_only_what_it_prints(self):
+        lines = ["score, last = 0, now()", "def add(n):", "    global score", "    score += n",
+                 "def late(): return now() - last > 9", "add(2)", "print(score, late())"]
+        self.assertEqual(self.script(*lines), "2 False")
+
+    def test_only_what_never_changes_is_a_constant(self):
+        """An old value would be wrong without a word, and a name that is missing says so."""
+        for lines in (["n = 0", "n += 1", "def get(): return n"], ["n = {}", "n['a'] = 1", "def get(): return n"],
+                      ["n = 0", "def get():", "    global n", "    n += 1", "    return n"],
+                      ["n = m = 0", "m += 1", "def get(): return n, m"], ["n = now()", "def get(): return n"],
+                      ["d = {}", "d['k'] = n = 0", "def get(): return n"]):
+            with self.subTest(lines[:2]):
+                self.script(*lines)
+                self.assertIn("name 'n' is not defined", self.script("get()", ok=False))
+        self.script("A: int = 5", "B = C = [1]", "D = {'k': 2}", "def get(): return A, B, C, D.get('k')")
+        self.assertEqual(self.script("print(get())"), "(5, [1], [1], 2)")
+
+    def test_an_error_in_an_earlier_function_names_both_places(self):
+        self.script("def pick(rows):", "    first = rows[0]", "    return first")
+        self.assertRegex(self.script("rows = []", "pick(rows)", ok=False),
+                         r"Stopped at line 2, 'pick\(rows\)', in pick, 'first = rows\[0\]': IndexError")
+
+    def test_a_function_stays_in_its_desktop_and_nowhere_else(self):
+        text = run("script", self.desktop, "--seconds", "1", "def greet(): return 'hello'\nwhile True: pass", ok=False)
+        self.assertIn("still running after 1 seconds", text)
+        self.assertEqual(self.script("print(greet())"), "hello")
+        other = run("up")
+        self.addCleanup(run, "down", other)
+        self.assertIn("name 'greet' is not defined", run("script", other, "greet()", ok=False))
+
+
+class Still(unittest.TestCase):
+    """The window has a cursor, a clock and a spinner that never rest."""
+
+    def setUp(self):
+        self.desktop = run("up", "--mount", str(FIXTURES))
+        self.addCleanup(run, "down", self.desktop)
+
+    def launch(self, *options: str) -> tuple[str, str]:
+        """Opens the window, and returns the point of the button that loads the list."""
+        run("launch", self.desktop, "python3", f"{FIXTURES}/gtk_app.py", "slow", *options)
+        return re.search(r'push button "Load"  @ (\d+) (\d+)', run("see", self.desktop, "--still")).groups()
+
+    def test_an_answer_that_starts_late_is_waited_for(self):
+        run("click", self.desktop, *self.launch("1300", "0"))
+        text = run("see", self.desktop, "--still")
+        self.assertRegex(text, r"^Settled: .* [1-9]\d?% of it differs from before your last input, the last change \d")
+        self.assertIn("Order from the list", text, "it came back too early")
+
+    def test_a_pause_in_which_the_app_works_is_waited_out(self):
+        run("click", self.desktop, *self.launch("0", "2500", "work"))
+        text = run("see", self.desktop, "--still")
+        self.assertIn("Order from the list", text, "it came back too early")
+        self.assertRegex(text, "^Settled: ")
+
+    def test_an_input_without_an_answer_is_named(self):
+        self.launch("0", "0")
+        started = time.monotonic()
+        text = run("script", self.desktop, "click((600, 500))\nprint(still()['state'])")
+        self.assertLess(time.monotonic() - started, deskbox.STILL_SECONDS, "small things that move held it up")
+        self.assertRegex(text, r"^unchanged\nNote: line 2, still: Unchanged: only something small or under the pointer")
+
+    def test_a_script_compares_with_the_screen_before_its_last_input(self):
+        point = ", ".join(self.launch("0", "0"))
+        text = run("script", self.desktop, f"click(({point}))\nsleep(1.5)\nkey('F9')\nprint(still()['state'])")
+        self.assertRegex(text, "^unchanged", "the list came from the click before")
+
+    def test_an_answer_that_was_over_before_the_wait_counts(self):
+        run("click", self.desktop, *self.launch("0", "0"))
+        time.sleep(1.5)
+        self.assertRegex(run("see", self.desktop, "--still"),
+                         r"^Settled: .*[1-9]\d?% of it differs from before your last input\.")
+
+    def test_the_wait_says_when_its_time_is_over(self):
+        run("click", self.desktop, *self.launch("3000", "0"))
+        text = run("see", self.desktop, "--still", "--wait-seconds", "1")
+        self.assertRegex(text, r"^Timeout: not settled after 1 s\. ")
+        self.assertIn("Controls of", text, "the screen is shown all the same")
+
+
+class Fields(unittest.TestCase):
+    """fill_field in real toolkits. see reads the values in another way, so it can judge them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = f"deskbox-test:{os.urandom(4).hex()}"
+        electron = "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-x64.zip"
+        recipe = f"""FROM {deskbox.default_image()}
+            RUN apt-get update && apt-get install -y --no-install-recommends python3-pyqt5 python3-gi gir1.2-gtk-4.0
+            ADD --checksum=sha256:fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3 {electron} /tmp/e.zip
+            RUN python3 -m zipfile -e /tmp/e.zip /opt/electron && chmod -R a+rX /opt/electron \\
+              && chmod a+x /opt/electron/electron /opt/electron/chrome* && rm /tmp/e.zip"""
+        subprocess.run(["docker", "build", "-q", "-t", cls.image, "-"], input=recipe.encode(), check=True,
+                       capture_output=True)
+        cls.addClassCleanup(subprocess.run, ["docker", "rmi", cls.image], capture_output=True)
+
+    def fields(self, *command: str, wait: str = "old text") -> list[tuple[str, str]]:
+        """Opens an app and returns the points of its text fields, from the top."""
+        self.desktop = run("up", "--image", self.image, "--mount", str(FIXTURES))
+        self.addCleanup(run, "down", self.desktop)
+        run("launch", self.desktop, *command)
+        return re.findall(r"^ *(?:password text|text box|text|entry|spin b\w+) .*@ (\d+) (\d+)$",
+                          run("see", self.desktop, "--wait", wait), re.M)
+
+    def fill(self, point: tuple[str, str], text: str, ok: bool = True) -> str:
+        return run("script", self.desktop, f"print(fill_field(({', '.join(point)}), {text!r}))", ok=ok)
+
+    def fills(self, name: tuple[str, str], secret: tuple[str, str], notes: tuple[str, str]) -> None:
+        self.assertEqual(self.fill(name, "Åse på 日本 ✓"), "True")
+        self.assertIn('value="Åse på 日本 ✓"', run("see", self.desktop))
+        self.assertEqual(self.fill(name, ""), "True")
+        self.assertNotIn("Åse", run("see", self.desktop))
+        self.assertEqual(self.fill(notes, "first\n\nthird"), "True")
+        self.assertRegex(run("see", self.desktop), 'value="first  ?third"')
+        self.assertEqual(self.fill(secret, "s3cret-ø"), "True")
+        self.assertEqual(self.fill(secret, "passé-ø"), "True")
+        self.quotes_nothing(f"fill_field(({', '.join(secret)}), 's3cret'); key('nosuchkey')")
+
+    def quotes_nothing(self, code: str) -> None:
+        """A script that uses fill_field, stops with an error, and has a password in the line that fails."""
+        text = run("script", self.desktop, code, ok=False)
+        self.assertRegex(text, "Stopped at line 1(, in login)?: ")
+        self.assertNotIn("s3cret", text)
+
+    def refuses(self, point: tuple[str, str], text: str, why: str) -> None:
+        """Nothing is typed anywhere, and the error says why."""
+        before = run("see", self.desktop)
+        code = f"fill_field(({', '.join(point)}), {text!r})"
+        said = subprocess.run([str(CLI), "script", self.desktop, code], capture_output=True, text=True).stderr
+        self.assertEqual(run("see", self.desktop), before, "something was typed")
+        self.assertRegex(said, f"Nothing was typed{why}")
+
+    def test_gtk(self):
+        name, secret, notes = self.fields("python3", f"{FIXTURES}/gtk_app.py", "form")
+        self.fills(name, secret, notes)
+        run("script", self.desktop, f"def login(name): fill_field(({', '.join(name)}), name); assert False")
+        self.quotes_nothing("login('s3cret')")
+        self.fill(name, "stays")
+        label = re.search(r'"no field"  @ (\d+) (\d+)', run("see", self.desktop)).groups()
+        self.refuses(label, "lost", r"\. After a click .* but the text")
+        self.refuses(name, "a\tb", ", because a tab moves the keyboard to the next field")
+        self.refuses(notes, "a\tb", ", because a tab moves the keyboard to the next field")
+        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+
+    def test_a_field_in_a_covered_window_is_not_filled(self):
+        name, *_ = self.fields("python3", f"{FIXTURES}/gtk_app.py", "form", "covered")
+        run("click", self.desktop, *name)
+        run("see", self.desktop, "--wait", "cover")
+        self.refuses(name, "lost", r"\. After a click .* but nothing has it")
+
+    def test_gtk_4(self):
+        name, secret, notes = self.fields("python3", f"{FIXTURES}/gtk4_app.py")
+        self.fills(name, secret, notes)
+        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+
+    def test_a_field_in_a_gtk_4_dialog(self):
+        self.fields("python3", f"{FIXTURES}/gtk4_app.py", "dialog", wait="in the dialog")
+        field, heading = (re.search(rf'{row} +@ (\d+) (\d+)', run("see", self.desktop)).groups()
+                          for row in ('text box .*value="in the dialog"', '"heading"'))
+        self.assertEqual(self.fill(field, "new"), "True")
+        self.refuses(heading, "lost", r"\. After a click ")
+
+    def test_qt(self):
+        name, secret, notes, count = self.fields("python3", f"{FIXTURES}/qt_app.py")
+        self.fills(name, secret, notes)
+        self.assertEqual(self.fill(count, "42"), "True")
+        self.fill(name, "stays")
+        heading = re.search(r'"heading"  @ (\d+) (\d+)', run("see", self.desktop)).groups()
+        code = f"click(({', '.join(name)})); key('Return'); fill_field(({', '.join(heading)}), 'lost')"
+        self.assertIn("but nothing has it", run("script", self.desktop, code, ok=False))
+        text = run("see", self.desktop)
+        self.assertIn("'qt fields'", text, "the window got the text as keys")
+        self.assertIn('value="stays"', text)
+
+    def test_electron_and_web(self):
+        name, secret, notes, short, fixed, brief, stubborn = self.fields(
+            "/opt/electron/electron", f"{FIXTURES}/electron_app.js")
+        self.fills(name, secret, notes)
+        self.assertEqual(self.fill(notes, "one\n"), "True")
+        self.assertEqual(self.fill(notes, ""), "True", "Chromium says that the empty field holds a line break")
+        self.assertIn("holds 'hel' instead of the text", self.fill(short, "hello", ok=False))
+        self.assertIn("holds 3 characters instead of 5", self.fill(brief, "hello", ok=False))
+        self.assertIn("holds 3 characters instead of 0", self.fill(stubborn, "xyz", ok=False), "it holds the old one")
+        self.refuses(fixed, "x", r"\. After a click ")
+        self.refuses(notes, "item\tqty", ", because a tab moves the keyboard to the next field")
+        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+        blocks = stubborn[0], str(int(stubborn[1]) + 60)
+        self.assertRegex(self.fill(blocks, "new"), "^False\nNote: The app does not say")
+        self.assertIn("new", run("see", self.desktop))
 
 
 class Input(unittest.TestCase):
@@ -1187,7 +1536,7 @@ class Mcp(unittest.TestCase):
         desktop = client.text("up")
         with tempfile.TemporaryDirectory() as folder:
             calls = {
-                "launch": {"command": ["xev"]}, "see": {}, "click": {"at": [5, 5]}, "type": {"text": "a"},
+                "launch": {"command": ["xev"]}, "see": {"still": True}, "click": {"at": [5, 5]}, "type": {"text": "a"},
                 "key": {"keys": ["b"]}, "scroll": {"at": [5, 5]}, "move": {"at": [5, 5]},
                 "drag": {"points": [[5, 5], [50, 5]]}, "exec": {"command": ["id"]},
                 "record": {}, "view": {}, "script": {"code": "print(1)"}}
@@ -1198,7 +1547,7 @@ class Mcp(unittest.TestCase):
                 self.assertNotIn("isError", reply["result"], f"{name}: {reply}")
                 if name == "see":
                     self.assertTrue(base64.b64decode(reply["result"]["content"][1]["data"]).startswith(b"\x89PNG"))
-                    window = int(reply["result"]["content"][0]["text"].splitlines()[1].split()[0])
+                    window = int(re.search(r"^(\d+) '", reply["result"]["content"][0]["text"], re.M)[1])
             client.text("focus", desktop=desktop, window=window)
             client.text("record", desktop=desktop, save=f"{folder}/v.mp4")
         self.assertIn(desktop, client.text("list"))

@@ -8,6 +8,7 @@ mouse button stays down."""
 import ctypes
 import json
 import os
+import runpy
 import select
 import signal
 import subprocess
@@ -33,6 +34,7 @@ def down() -> tuple[set[int], set[int]]:
             {button for button in BUTTONS if state.value >> 7 + button & 1})
 
 
+runpy.run_path("/usr/local/bin/grab")["remember"]()
 before = down()
 command = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, start_new_session=True)
 command_input = json.loads(sys.stdin.buffer.readline() or '""').encode()
