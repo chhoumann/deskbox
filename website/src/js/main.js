@@ -48,7 +48,13 @@ for (const button of $$(".copy")) {
   const icon = $("use", button)
   button.addEventListener("click", async () => {
     const code = $("pre:not([hidden])", /** @type {Element} */ (button.closest(".snippet")))
-    await navigator.clipboard.writeText(code.textContent ?? "")
+    try {
+      await navigator.clipboard.writeText(code.textContent ?? "")
+    } catch {
+      // Embedded browsers refuse the clipboard. What is selected can still be copied, if need be by hand.
+      getSelection()?.selectAllChildren(code)
+      if (!document.execCommand("copy")) return
+    }
     icon.setAttribute("href", "#i-check")
     button.setAttribute("aria-label", "Copied")
     setTimeout(() => {
@@ -127,7 +133,7 @@ function follow() {
 let loading
 const load = () =>
   (loading ??= (async () => {
-    const response = await fetch($("source", video).getAttribute("src") ?? "")
+    const response = await fetch("media/run.mp4")
     video.src = URL.createObjectURL(await response.blob())
   })())
 /** @param {number} second */
