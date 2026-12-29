@@ -15,6 +15,7 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -33,6 +34,19 @@ loader = importlib.machinery.SourceFileLoader("deskbox", str(CLI))
 deskbox = importlib.util.module_from_spec(importlib.util.spec_from_loader("deskbox", loader))
 sys.dont_write_bytecode = True
 loader.exec_module(deskbox)
+# What runs in the desktop. Its modules load without an X server, so tests can call them here.
+INSIDE = CLI.resolve().parent / "image/inside"
+sys.path.insert(0, str(INSIDE))
+import act  # noqa: E402
+import answer  # noqa: E402
+import controls  # noqa: E402
+import driver  # noqa: E402
+import hands  # noqa: E402
+import pictures  # noqa: E402
+import script  # noqa: E402
+import see  # noqa: E402
+import still  # noqa: E402
+import x11  # noqa: E402
 
 
 FIXTURES = Path(__file__).resolve().parent
@@ -46,7 +60,7 @@ def run(*args: str, ok: bool = True) -> str:
 
 
 def changed(old: bytes, new: bytes) -> list[tuple[int, int, int, int]]:
-    return deskbox.around(deskbox.tiles(old, new))
+    return pictures.around(pictures.tiles(old, new))
 
 
 def exists(desktop: str) -> bool:
@@ -148,28 +162,28 @@ class Pure(unittest.TestCase):
         state = self.answer("Open folder as vault", (78, 20, 1124, 775),
                             (0, 0, "frame", "Obsidian", (240, 75, 800, 650), None),
                             (2, 1, "push button", "Open", (755, 469, 98, 28), 0))
-        self.assertEqual(deskbox.rows(state, []), [])
+        self.assertEqual(controls.rows(state, []), [])
 
     def test_only_the_chosen_window_of_an_app_is_shown(self):
         state = self.answer("Pop-out", (0, 0, 1000, 700), (0, 0, "frame", "Main", (0, 0, 1000, 700), None),
                             (2, 1, "push button", "Behind", (10, 10, 20, 20), 0),
                             (0, 2, "frame", "Pop-out", (0, 0, 1000, 700), None),
                             (2, 3, "push button", "Front", (100, 50, 20, 20), 2))
-        self.assertEqual(deskbox.rows(state, []),
+        self.assertEqual(controls.rows(state, []),
                          [('frame "Pop-out"', "@ 500 350"), (' push button "Front"', "@ 110 60")])
 
     def test_a_window_without_a_name_shows_its_controls(self):
         """A GTK 3 window that never set a title. The driver leaves out its row."""
         state = self.answer("widgets", (0, 0, 800, 600), (4, 0, "push button", "Close", (700, 10, 30, 30), None),
                             (6, None, "label", "Volume", (10, 100, 50, 20), None))
-        self.assertEqual(deskbox.rows(state, []),
+        self.assertEqual(controls.rows(state, []),
                          [('  push button "Close"', "@ 715 25"), ('   label = "Volume"', "@ 35 110")])
 
     def test_labels_with_line_breaks_and_controls_out_of_view(self):
         state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
                             (2, 1, "push button", "two\nlines", (10, 10, 20, 20), 0),
                             (2, 2, "link", "far below", (10, 900, 20, 20), 0))
-        self.assertEqual(deskbox.rows(state, [])[1:],
+        self.assertEqual(controls.rows(state, [])[1:],
                          [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
 
     def test_text_that_looks_like_rows_changes_no_other_row(self):
@@ -191,8 +205,8 @@ class Pure(unittest.TestCase):
                     fields = {"label": "Notes", field: text}
                     state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
                                         (4, 1, "entry", fields.pop("label"), (20, 20, 200, 100), 0, fields), *after)
-                    self.assertEqual(deskbox.rows(state, [])[2:], expected, name)
-                    self.assertEqual(deskbox.rows(state, [])[1][1], "@ 120 70")
+                    self.assertEqual(controls.rows(state, [])[2:], expected, name)
+                    self.assertEqual(controls.rows(state, [])[1][1], "@ 120 70")
 
     def test_controls_behind_the_last_listed_text_keep_their_points(self):
         """The driver lists at most 500 texts apart from the controls, while its markdown has them all."""
@@ -202,9 +216,9 @@ class Pure(unittest.TestCase):
                             (2, 1, "push button", "Save", (10, 70, 20, 20), 0))
         state["observations"].pop()
         window = {"window_id": 1, "pid": 1, "title": "App", "is_on_screen": True}
-        with mock.patch.object(deskbox, "windows_of", lambda desktop: [window]), \
-                mock.patch.object(deskbox, "cua", lambda *_, **__: {**state, "observations_truncated": True}):
-            _, _, found, note = deskbox.look("d", 0)
+        with mock.patch.object(driver, "windows", lambda: [window]), \
+                mock.patch.object(driver, "call", lambda *_, **__: {**state, "observations_truncated": True}):
+            _, _, found, note = controls.look(0)
         self.assertEqual(found[1:], [(' label = "listed"', "@ 20 20"), (' push button "Save"', "@ 20 80")])
         self.assertIn("Only the first 500 plain texts", note)
 
@@ -212,8 +226,8 @@ class Pure(unittest.TestCase):
         """The rows of a window with these answers for its popups, and the popups that were read."""
         window["popups"] = [{"window_id": i, "bounds": popup["window_bounds"]} for i, popup in enumerate(popups)]
         read = mock.Mock(side_effect=lambda window_id: {**popups[window_id], "popup": True})
-        states, boxes = deskbox.with_popups(window, read)
-        return ([(text.strip(), place) for state in states for text, place in deskbox.rows(state, [], boxes)],
+        states, boxes = controls.with_popups(window, read)
+        return ([(text.strip(), place) for state in states for text, place in controls.rows(state, [], boxes)],
                 [call.kwargs["window_id"] for call in read.call_args_list])
 
     def test_a_row_indented_below_a_menu_is_not_its_entry(self):
@@ -297,8 +311,8 @@ class Pure(unittest.TestCase):
         window = self.answer("App", (0, 0, 800, 600), (0, None, "frame", "App", (0, 0, 800, 600), None))
         window["popups"] = [{"window_id": 1, "bounds": {"x": 90, "y": 90, "width": 100, "height": 50}}]
         for read in (mock.Mock(return_value={"popup": True, "elements": [], "tree_markdown": ""}),
-                     mock.Mock(side_effect=deskbox.Problem("Window target pid 1, window_id 1 is stale"))):
-            self.assertEqual(deskbox.with_popups(window, read), ([window], []))
+                     mock.Mock(side_effect=answer.Problem("Window target pid 1, window_id 1 is stale"))):
+            self.assertEqual(controls.with_popups(window, read), ([window], []))
             read.assert_called_once_with(window_id=1)
 
     def test_an_open_menu_belongs_to_the_front_window_of_its_app(self):
@@ -311,7 +325,7 @@ class Pure(unittest.TestCase):
         box = (202, 401, 157, 83)
         menu = self.answer("app", box, (4, 0, "menu item", "Copy", (202, 405, 157, 25), None), popup=True)
 
-        def cua(desktop, tool, window_id, **_):
+        def cua(tool, window_id, **_):
             read.append(window_id)
             if window_id == 9:
                 return menu
@@ -319,30 +333,30 @@ class Pure(unittest.TestCase):
             return self.answer(title, (x, 170, 300, 250), (0, None, "frame", title, (x, 150, 300, 275), None),
                                popups=[{"window_id": 9, "bounds": menu["window_bounds"]}])
 
-        with mock.patch.object(deskbox, "cua", cua), mock.patch.object(deskbox, "windows_of", lambda desktop: windows):
+        with mock.patch.object(driver, "call", cua), mock.patch.object(driver, "windows", lambda: windows):
             for number, expected in ((1, [1, 9]), (2, [2]), (3, [3])):
                 read = []
-                texts = [text.strip() for text, _ in deskbox.look("d", number)[2]]
+                texts = [text.strip() for text, _ in controls.look(number)[2]]
                 self.assertEqual('menu item "Copy"' in texts, number == 1, f"{windows[number]['title']}: {texts}")
                 self.assertEqual(read, expected)
 
     def listed_for_each(self, windows, described, answer, keyboard=0):
         """The buttons that look lists for each window of an app, front first. Windows are (title, x, y, width,
-        height), answer gives the driver's rows for one of them, described is what accessible prints, and keyboard is
+        height), answer gives the driver's rows for one of them, described is what accessible.py prints, and keyboard is
         the window that has it."""
         windows = [{"window_id": 0x600003 + number, "pid": 7, "is_on_screen": True,
                     **dict(zip(("title", "x", "y", "width", "height"), window))}
                    for number, window in enumerate(windows)]
-        seen = f"_NET_ACTIVE_WINDOW(WINDOW): window id # {0x600003 + keyboard:#x}\n{json.dumps(described)}\n"
 
-        def cua(desktop, tool, window_id, **_):
+        def cua(tool, window_id, **_):
             title, *bounds = [windows[window_id - 0x600003][key] for key in ("title", "x", "y", "width", "height")]
             return self.answer(title, bounds, *answer(window_id - 0x600003), window_id=window_id)
 
-        with mock.patch.object(deskbox, "windows_of", lambda desktop: windows), \
-                mock.patch.object(deskbox, "cua", cua), \
-                mock.patch.object(deskbox, "inside", lambda *command: seen.encode()):
-            return [re.findall(r'push button "(.*?)"', str(deskbox.look("d", window["window_id"])[2]))
+        with mock.patch.object(driver, "windows", lambda: windows), \
+                mock.patch.object(driver, "call", cua), \
+                mock.patch.object(driver, "with_keyboard", lambda: 0x600003 + keyboard), \
+                mock.patch.object(controls, "accessible", lambda pid: json.loads(json.dumps(described))):
+            return [re.findall(r'push button "(.*?)"', str(controls.look(window["window_id"])[2]))
                     for window in windows]
 
     def test_rows_go_to_the_window_that_the_app_describes_there(self):
@@ -415,7 +429,7 @@ class Pure(unittest.TestCase):
                  [["", (300, 200, 502, 325), False], ["", (300, 200, 502, 325), True]], button),
                 ("one without a name, whose rows follow those of another", ("app.py", "Doc"), (front, near),
                  [["Doc", (320, 220, 502, 325), False], ["", (300, 200, 502, 325), True]], [doc, *button]),
-                ("a busy app gave accessible no answer", ("app.py", "app.py"), (front, near), [], button),
+                ("a busy app gave no answer", ("app.py", "app.py"), (front, near), [], button),
                 ("the same next to one with a title", ("app.py", "Doc"), (front, near), [], [doc, *button]),
                 ("the app calls it like the other one", ("Two", "Doc"), (near, near),
                  [["Doc", doc[4], False]], [doc, *button])):
@@ -446,9 +460,9 @@ class Pure(unittest.TestCase):
         self.assertEqual(self.seen(window, popup), ([('push button "Save"', "@ 140 115")], [0]))
 
     def screen(self, *points):
-        pixels = bytearray(1280 * 800 * 3)
+        pixels = bytearray(1280 * 800 * 4)
         for x, y in points:
-            pixels[(y * 1280 + x) * 3 + 2] = 1  # blue alone
+            pixels[(y * 1280 + x) * 4] = 1  # blue alone
         return bytes(pixels)
 
     def test_changes_far_apart_get_a_box_each_and_near_ones_share_one(self):
@@ -469,10 +483,11 @@ class Pure(unittest.TestCase):
         old = self.screen()
         half, most = self.screen(*((x, 799) for x in range(1280))), self.screen(*((x, y) for x in range(0, 1280, 40)
                                                                                  for y in range(300, 800, 40)))
-        with mock.patch.dict(deskbox.last_screens, {"d": old}), mock.patch.object(deskbox, "picture", lambda *a: a):
-            self.assertEqual(deskbox.news("d", half, False)[1], [(half, 0, 756, 1280, 800)])
-            deskbox.last_screens["d"] = old
-            self.assertEqual(deskbox.news("d", most, False), ("", [(most,)]))
+        with mock.patch.object(pictures, "picture", lambda *a: a), tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(pictures, "SEEN", Path(folder)):
+            for screen, shown in ((old, (old,)), (half, (half, 0, 756, 1280, 800)), (old, (old, 0, 756, 1280, 800)),
+                                  (most, (most,))):
+                self.assertEqual(pictures.changes("client", screen)[1], [shown])
 
     def test_a_canvas_is_listed_with_the_end_of_its_text(self):
         drawn = " ".join(str(n) for n in range(1000)) + " Saved: page 7"
@@ -480,15 +495,15 @@ class Pure(unittest.TestCase):
                             (2, 1, "canvas", drawn, (10, 10, 700, 500), 0),
                             (2, 2, "section", drawn, (10, 520, 20, 20), 0))
         window = {"window_id": 1, "title": "App", "width": 800, "height": 600, "x": 0, "y": 0, "is_on_screen": True}
-        found = deskbox.rows(state, [])
-        with mock.patch.object(deskbox, "look", lambda desktop, chosen: ([window], window, found, "")), \
-                mock.patch.object(deskbox, "screenshot", lambda desktop: bytes(1280 * 800 * 3)):
-            canvas, section = deskbox.see("d")[0].splitlines()[4:6]
+        found = controls.rows(state, [])
+        with mock.patch.object(controls, "look", lambda chosen: ([window], window, found, "")), \
+                mock.patch.object(x11, "screen", lambda: bytes(1280 * 800 * 4)):
+            canvas, section = see.see().text.splitlines()[4:6]
             self.assertRegex(canvas, r'^ canvas "\.\.\..{200}"  @ 360 260$')
             self.assertIn('Saved: page 7"', canvas)
             self.assertIn(drawn, section, "only the text of a canvas is cut")
-            self.assertIn(drawn, deskbox.see("d", find="canvas")[0], "find shows it all")
-            self.assertNotIn("did not appear", deskbox.see("d", wait="0 1 2 3", wait_seconds=0)[0])
+            self.assertIn(drawn, see.see(find="canvas").text, "find shows it all")
+            self.assertNotIn("did not appear", see.see(wait="0 1 2 3", wait_seconds=0).text)
 
     def test_mounts_that_would_expose_the_host_are_refused(self):
         real_home = Path.home()
@@ -512,6 +527,18 @@ class Pure(unittest.TestCase):
         readme = (FIXTURES.parent / "README.md").read_text()
         named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
         self.assertEqual(set(named), {deskbox.VERSION})
+
+    def test_the_help_names_the_limits_of_the_image(self):
+        """The help is on the host, and what it describes is not."""
+        def about(name):
+            return " ".join(" ".join(entry["description"] for entry in deskbox.schema(deskbox.COMMANDS[name])
+                                     ["properties"].values() if "description" in entry).split())
+
+        self.assertIn(f"At most {act.HOLD_MS}", about("key"))
+        self.assertIn(f"at most {answer.LONGEST}", about("script"))
+        self.assertIn(f"{still.QUIET * 1000:g} if not given", about("see"))
+        self.assertIn(f"{still.SECONDS} with still", about("see"))
+        self.assertIn(f"still(quiet={still.QUIET}, seconds={still.SECONDS})", deskbox.script.__doc__)
 
     def test_the_image_names_this_version(self):
         dockerfile = (CLI.resolve().parent / "image/Dockerfile").read_text()
@@ -548,61 +575,65 @@ class Pure(unittest.TestCase):
                      "(x for x in []).gi_frame", "click.__globals__", "class A: pass", "try: pass\nexcept: pass",
                      "with a: pass", "def f(): yield 1", "def __builtins__(): pass",
                      "match 1:\n case int(real=x): pass", "print(1"):
-            with self.assertRaisesRegex(deskbox.Problem, "Line 1.*Nothing was sent|Line 2.*Nothing was sent", msg=code):
-                deskbox.parsed(code)
-        self.assertNotIn("open", deskbox.BUILTINS)
-        self.assertNotIn("getattr", deskbox.BUILTINS)
-        deskbox.parsed("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
+            with self.assertRaisesRegex(answer.Problem, "Line 1.*Nothing was sent|Line 2.*Nothing was sent", msg=code):
+                script.parsed(code)
+        self.assertNotIn("open", script.BUILTINS)
+        self.assertNotIn("getattr", script.BUILTINS)
+        script.parsed("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
 
-    def said(self, code: str, controls: list[tuple[str, str]] = []) -> tuple[bool, str]:
+    def said(self, code: str, found: list[tuple[str, str]] = []) -> tuple[bool, str]:
         """Runs a script without a desktop. Returns whether it ended well, and all that it would send back."""
 
-        class Hands(deskbox.Hands):
-            def __init__(self):
-                with mock.patch.object(deskbox, "helper"):
-                    super().__init__()
-                self._keys.press.side_effect = lambda keys, hold: sys.exit(f"Unknown key: {keys[0]}")
-
-            def _release(self):
-                pass
-
-        out = io.StringIO()
-        with (mock.patch.object(deskbox, "Hands", Hands), mock.patch.object(deskbox, "windows_of", return_value=[]),
-              mock.patch.object(deskbox, "look", return_value=([], None, controls, "")),
-              mock.patch.object(deskbox, "HELPERS", self.helpers),
-              contextlib.redirect_stdout(out)):
+        with (mock.patch.multiple(x11, remember=mock.DEFAULT, motion=mock.DEFAULT, button=mock.DEFAULT),
+              mock.patch.object(x11, "keysym_of", return_value=0), mock.patch.object(driver, "windows", lambda: []),
+              mock.patch.object(controls, "look", return_value=([], None, found, "")),
+              mock.patch.object(script, "HELPERS", self.helpers)):
             try:
-                deskbox.run_script(code, 20)
-            except SystemExit as stopped:
-                return False, f"{stopped}{out.getvalue()}"
-        return True, out.getvalue()
+                return True, script.run(code, 20)
+            except answer.Problem as stopped:
+                return False, str(stopped)
 
     def test_a_point_is_a_pair_or_a_thing_found(self):
-        self.assertEqual(deskbox.spot((3, 4.5)), (3, 4.5))
-        self.assertEqual(deskbox.spot({"text": "OK", "x": 3, "y": 4}), (3, 4))
+        self.assertEqual(hands.spot((3, 4.5)), (3, 4.5))
+        self.assertEqual(hands.spot({"text": "OK", "x": 3, "y": 4}), (3, 4))
         self.assertRegex(self.said("click(300, 200)")[1], r"line 1, .*300 is not a point. A point is \(x, y\)")
         text = self.said("move((5, 5))\nmove((1280, 5))")[1]
         self.assertIn("outside the 1280x800 screen", text)
         self.assertNotIn("Nothing was sent", text, "the first move was")
 
+    def test_type_does_not_tell_the_kind_of_a_value(self):
+        """An agent that looks at a value as in Python must not type it into the app."""
+        for code in ("print(type('abc'))", "kind = type('abc')", "print(f'{type(1)}')", "type('abc') == str",
+                     "type('abc').__name__", "def f(x):\n    print(type(x))"):
+            with self.subTest(code), mock.patch.object(act, "write") as typed:
+                ok, text = self.said(code)
+                self.assertFalse(ok)
+                self.assertRegex(text, r"Line [12]: In a script, type\(text\) types a text .*Nothing was sent")
+                typed.assert_not_called()
+        with mock.patch.object(act, "write") as typed, mock.patch.object(x11, "has_key", return_value=True):
+            text = self.said("for x in ('a', {}):\n    type(x)")[1]
+            self.assertRegex(text, "Stopped at line 2, .*of the kind dict, so nothing was typed. To see what a value "
+                                   "is, print it.*\n1 inputs were sent, the last ones: line 2: type 'a'$")
+            typed.assert_called_once_with("a")
+
     def test_a_script_always_has_a_time_limit(self):
-        for seconds in (-1, 0, deskbox.SCRIPT_SECONDS + 1):
-            with self.assertRaisesRegex(deskbox.Problem, "between 1 and 600. Nothing was sent"):
-                deskbox.script("none", "print(1)", seconds)
+        for seconds in (-1, 0, answer.LONGEST + 1):
+            with self.assertRaisesRegex(answer.Problem, "between 1 and 600. Nothing was sent"):
+                script.script("print(1)", seconds)
 
     def test_a_script_reads_all_the_text_of_a_canvas(self):
         drawn = "Total 4711 " + " ".join(str(n) for n in range(1000))
         code = "text = wait_for('total', 0)['text']\nat = text.find('Total')\nprint(text[at:at + 10], text[-5:])"
-        self.assertEqual(self.said(code, [(f' canvas "{drawn}"', "@ 360 260")]), (True, 'Total 4711  999"\n'))
+        self.assertEqual(self.said(code, [(f' canvas "{drawn}"', "@ 360 260")]), (True, 'Total 4711  999"'))
 
     def test_a_long_output_keeps_both_ends(self):
-        self.assertEqual(self.said("print('first', 1, sep='-')"), (True, "first-1\n"))
+        self.assertEqual(self.said("print('first', 1, sep='-')"), (True, "first-1"))
         ok, text = self.said("print('first')\nfor i in range(100000): print(i)")
         self.assertTrue(ok)
         self.assertTrue(text.startswith("first\n0\n1\n"))
-        self.assertTrue(text.endswith("99998\n99999\n"))
+        self.assertTrue(text.endswith("99998\n99999"))
         left_out = re.search(r"\n\((\d+) characters left out\)\n", text)
-        whole = len("first\n") + sum(len(f"{i}\n") for i in range(100_000))
+        whole = len("first\n") + sum(len(f"{i}\n") for i in range(100_000)) - 1  # without the last line break
         self.assertEqual(len(text) - len(left_out[0]) + int(left_out[1]), whole)
 
     def test_nothing_a_script_says_is_long(self):
@@ -611,25 +642,24 @@ class Pure(unittest.TestCase):
                      "assert False, '" + "b" * 10 ** 6 + "'", "a." + "b" * 10 ** 6, "\0", "(" * 10 ** 5):
             ok, text = self.said(code)
             self.assertFalse(ok, code[:40])
-            self.assertLessEqual(len(text), deskbox.PRINTED + 100, code[:40])  # 100 for the notes of what is left out
+            self.assertLessEqual(len(text), script.PRINTED + 100, code[:40])  # 100 for the notes of what is left out
         for code in ("key('b' * 10 ** 7)", "print('a' * 10 ** 7)\nassert False, 'b' * 10 ** 7"):
             self.assertRegex(self.said(code)[1], r"^Stopped at line \d, .*[^\0]* inputs were sent")
 
-    def rested(self, screens: list[tuple[float, bytes]], work=lambda at: 0.0, **options) -> tuple[str, str, float]:
+    def rested(self, screens: list[tuple[float, bytes]], work=lambda at: 0.0, seconds: float = still.SECONDS
+               ) -> tuple[str, str, float]:
         """How still ends when the screen shows these pictures from these seconds on, counted from the last input. It is
         called 0.1 s later. The first one is the screen before the input. work tells the CPU seconds until then."""
         clock = mock.Mock(now=100.1)
         clock.monotonic.side_effect = lambda: clock.now
         clock.sleep.side_effect = lambda seconds: setattr(clock, "now", clock.now + seconds)
-        with mock.patch.object(deskbox, "helper"):
-            hands = deskbox.Hands()
-        hands._screen.pointer.return_value = (300, 700)
-        hands._screen.idle.side_effect = lambda: clock.now - 100
-        hands._screen.before.return_value = screens[0][1]
-        hands._screen.screen.side_effect = lambda: [s for at, s in screens if at <= clock.now - 100][-1]
-        with (mock.patch.object(deskbox, "time", clock),
-              mock.patch.object(deskbox, "worked", lambda: work(clock.now - 100))):
-            seen = hands.still(**options)
+        with (mock.patch.object(still, "time", clock), mock.patch.object(still, "x11") as x,
+              mock.patch.object(still, "worked", lambda: work(clock.now - 100))):
+            x.pointer.return_value = (300, 700)
+            x.idle.side_effect = lambda: clock.now - 100
+            x.before_input.return_value = screens[0][1]
+            x.screen.side_effect = lambda: [s for at, s in screens if at <= clock.now - 100][-1]
+            seen = still.wait(still.QUIET, seconds)
         return seen["state"], seen["text"], clock.now - 100
 
     def test_still_waits_until_the_answer_to_an_input_is_over(self):
@@ -697,17 +727,18 @@ class Pure(unittest.TestCase):
 
     def test_blobs_are_the_connected_areas_of_a_color(self):
         picture = ["#.#...", "#.#..#", "###.#.", "......"]  # a U whose arms meet late, and two dots at a corner
-        hands = object.__new__(deskbox.Hands)
-        hands.grab = lambda region: b"".join(b"\0\0\xff\0" if c == "#" else bytes(4) for row in picture for c in row)
-        found = hands.blobs("#ff0000", (100, 200, 6, 4))
+        script_hands = hands.Hands()
+        script_hands.grab = lambda region: b"".join(b"\0\0\xff\0" if c == "#" else bytes(4)
+                                                    for row in picture for c in row)
+        found = script_hands.blobs("#ff0000", (100, 200, 6, 4))
         self.assertEqual(found[0], {"x": 101, "y": 201, "w": 3, "h": 3, "pixels": 7})
         self.assertEqual(sorted((b["x"], b["y"], b["pixels"]) for b in found[1:]), [(104, 202, 1), (105, 201, 1)])
-        self.assertEqual(hands.blobs("#00ff00", (100, 200, 6, 4)), [])
+        self.assertEqual(script_hands.blobs("#00ff00", (100, 200, 6, 4)), [])
         asked = []
-        hands.grab = lambda region: asked.append(region) or bytes(region[2] * region[3] * 4)
-        hands.blobs("#ff0000", (-5, 790, 20, 20))
+        script_hands.grab = lambda region: asked.append(region) or bytes(region[2] * region[3] * 4)
+        script_hands.blobs("#ff0000", (-5, 790, 20, 20))
         self.assertEqual(asked, [(0, 790, 15, 10)], "only the part on the screen")
-        self.assertEqual(hands.blobs("#ff0000", (1300, 5, 20, 20)), [])
+        self.assertEqual(script_hands.blobs("#ff0000", (1300, 5, 20, 20)), [])
 
 
 class Script(unittest.TestCase):
@@ -755,6 +786,11 @@ class Script(unittest.TestCase):
         self.assertRegex(text, "Stopped at line 3, .*Nothing was typed, because .* modifier key is held down")
         self.assertNotIn("{", text, "that is the answer of the driver, which names tools deskbox does not have")
         self.assertEqual(sum(e.startswith("KeyPress") for e in events), 1, "only shift")
+
+    def test_looking_at_the_type_of_a_text_does_not_type_it(self):
+        text, events = self.events("move((300, 300))\nprint(type('ab'))\nassert False", ok=False)
+        self.assertFalse([e for e in events if e.startswith("KeyPress")], "it was typed into the app")
+        self.assertIn("Line 2: In a script, type(text) types a text into the app", text)
 
     def test_an_error_names_the_line_and_keeps_the_output(self):
         text = run("script", self.desktop, "print('row 1')\nassert controls('nothing'), 'no such control'", ok=False)
@@ -861,6 +897,70 @@ class Helpers(unittest.TestCase):
         self.assertIn("name 'greet' is not defined", run("script", other, "greet()", ok=False))
 
 
+class Boundary(unittest.TestCase):
+    """What PROTOCOL.md promises to whoever calls the program in the image."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def start(self, tool: str, client: str = "", version: str = deskbox.VERSION, **arguments) -> subprocess.Popen:
+        child = subprocess.Popen(["docker", "exec", "-i", f"deskbox-{self.desktop}", "inside", version],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child.stdin.write(json.dumps({"tool": tool, "arguments": arguments, "client": client}).encode() + b"\n")
+        child.stdin.flush()
+        self.addCleanup(child.communicate)
+        return child
+
+    def ask(self, tool: str, **more) -> tuple[dict, bytes]:
+        child = self.start(tool, **more)
+        line, file = child.stdout.readline(), child.stdout.read()
+        self.assertEqual(child.wait(), 0)
+        return json.loads(line), file
+
+    def test_an_answer_has_a_text_pictures_and_a_file(self):
+        self.assertEqual(self.ask("move", at=[5, 5]), (
+            {"text": "Moved the pointer to 5,5", "failed": False, "pictures": []}, b""))
+        self.assertEqual(self.ask("click", at=[5000, 5]), (
+            {"text": "5000,5 is outside the 1280x800 screen. Nothing was sent.", "failed": True, "pictures": []}, b""))
+        shown, file = self.ask("see", client="one", save=True)
+        self.assertEqual([base64.b64decode(picture) for picture in shown["pictures"]], [file])
+        self.assertTrue(file.startswith(b"\x89PNG"))
+
+    def test_each_client_gets_the_changes_since_its_own_last_look(self):
+        for client, count in (("two", 1), ("two", 0), ("three", 1), ("", 0), ("two", 0)):
+            self.assertEqual(len(self.ask("see", client=client)[0]["pictures"]), count)
+
+    def test_closing_the_request_ends_the_work(self):
+        child = self.start("exec", command=["sleep", "600"])
+        while run("exec", self.desktop, "sh", "-c", "pgrep -x sleep; true").count("\n") < 1:  # desktop has one too
+            pass
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "pgrep -f 'sleep [6]00' || echo none"), "none")
+
+    def test_another_version_gets_no_answer(self):
+        child = self.start("move", version="0.0.1", at=[5, 5])
+        self.assertEqual((child.stdout.read(), child.wait()), (b"", 1))
+
+    def test_no_long_argument_is_passed_to_docker(self):
+        """Linux allows 128 KiB for one. The code that runs in the desktop once was an argument, and came near that."""
+        with tempfile.TemporaryDirectory() as folder:
+            real, lengths, shim = shutil.which("docker"), Path(folder, "lengths"), Path(folder, "docker")
+            shim.write_text(f'#!/bin/sh\nfor a in "$@"; do echo ${{#a}}; done >>{lengths}\nexec {real} "$@"\n')
+            shim.chmod(0o755)
+            with mock.patch.dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}"):
+                run("see", self.desktop, "--still")
+                self.assertEqual(run("script", self.desktop, "#" * 100_000 + "\nprint(1)"), "1")
+            self.assertLess(max(map(int, lengths.read_text().split())), 1000)
+
+    def test_a_command_that_ends_all_python_programs_is_answered(self):
+        run("launch", self.desktop, "xev")
+        run("exec", self.desktop, "sh", "-c", "python3 -c 'import time; time.sleep(99)' >/dev/null 2>&1 &")
+        self.assertEqual(run("exec", self.desktop, "pkill", "-f", "python3"), "")
+
+
 class Still(unittest.TestCase):
     """The window has a cursor, a clock and a spinner that never rest."""
 
@@ -889,7 +989,7 @@ class Still(unittest.TestCase):
         self.launch("0", "0")
         started = time.monotonic()
         text = run("script", self.desktop, "click((600, 500))\nprint(still()['state'])")
-        self.assertLess(time.monotonic() - started, deskbox.STILL_SECONDS, "small things that move held it up")
+        self.assertLess(time.monotonic() - started, still.SECONDS, "small things that move held it up")
         self.assertRegex(text, r"^unchanged\nNote: line 2, still: Unchanged: only something small or under the pointer")
 
     def test_a_script_compares_with_the_screen_before_its_last_input(self):
@@ -900,6 +1000,7 @@ class Still(unittest.TestCase):
     def test_an_answer_that_was_over_before_the_wait_counts(self):
         run("click", self.desktop, *self.launch("0", "0"))
         time.sleep(1.5)
+        self.assertEqual(run("script", self.desktop, "print(still()['state'])"), "settled", "a script is no input")
         self.assertRegex(run("see", self.desktop, "--still"),
                          r"^Settled: .*[1-9]\d?% of it differs from before your last input\.")
 
@@ -1067,6 +1168,15 @@ class Input(unittest.TestCase):
         released = [int(e.split("time ")[1].split(",")[0]) for e in self.events(log, "KeyRelease")][-1]
         self.assertTrue(1000 <= released - pressed < 1300, f"held for {released - pressed} ms")
 
+    def test_a_call_that_ends_leaves_the_key_of_another_down(self):
+        log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
+        other = subprocess.Popen([str(CLI), "exec", self.desktop, "sleep", "1.5"])
+        run("key", self.desktop, "w", "--hold-ms", "3000")
+        self.assertEqual(other.wait(), 0)
+        pressed, released = ([int(e.split("time ")[1].split(",")[0]) for e in self.events(log, kind)]
+                             for kind in ("KeyPress", "KeyRelease"))
+        self.assertGreaterEqual(released[-1] - pressed[0], 3000)
+
     def test_plain_and_held_keys_share_their_names_and_send_what_they_say(self):
         log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
         for hold in ([], ["--hold-ms", "20"]):
@@ -1113,9 +1223,8 @@ class Input(unittest.TestCase):
 
 
     def test_launch_returns_windows_of_another_session_when_it_gives_up(self):
-        self.addCleanup(setattr, deskbox, "LAUNCH_SECONDS", 60)
-        deskbox.LAUNCH_SECONDS = 4
-        text = deskbox.launch(self.desktop, ["setsid", "-w", "xev"])
+        text = run("exec", self.desktop, "python3", "-c", "import sys; sys.path.append('/usr/local/lib/deskbox'); "
+                   "import apps; apps.LAUNCH_SECONDS = 4; print(apps.launch(['setsid', '-w', 'xev']))")
         self.assertRegex(text, r"still running and opened no window of its own[^\0]*New windows:\n\d+ 'Event Tester'")
 
 
@@ -1469,19 +1578,20 @@ class Lifetime(unittest.TestCase):
                  ("drag", "200", "200", "400", "400"), ("drag", "200", "200", "400", "400", "300", "200"),
                  ("script", "key('a')"))
         for name, lines in (("0.0.1", ["ENV DESKBOX_VERSION=0.0.1", "LABEL deskbox.version=0.0.1"]),
-                            ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/lifeline"])):
+                            ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/inside"])):
             image, desktop = self.own_image(*lines), f"old{os.urandom(3).hex()}"
             subprocess.run(["docker", "run", "--rm", "-d", "--init", "--name", f"deskbox-{desktop}", "--label",
                             "deskbox", "--network", "none", image, "lease", "120"], check=True, capture_output=True)
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
-            while "ready" not in run("exec", desktop, "ls", "/tmp"):
-                pass
-            log = run("launch", desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
+            within = ["docker", "exec", f"deskbox-{desktop}", "sh", "-c"]
+            subprocess.run([*within, "until [ -e /tmp/ready ]; do sleep 0.1; done; xev >/tmp/xev 2>&1 & "
+                            "until grep -q Expose /tmp/xev; do sleep 0.1; done"], check=True, stdout=subprocess.DEVNULL)
             for tool, *arguments in calls:
                 with self.subTest(f"{tool} in {name}"):
                     self.assertIn(f"Desktop {desktop} runs deskbox {name}, and this is {deskbox.VERSION}. Start a new",
                                   run(tool, desktop, *arguments, ok=False))
-            self.assertNotRegex(run("exec", desktop, "cat", log), "KeyPress|ButtonPress|MotionNotify")
+            seen = subprocess.check_output([*within, "cat /tmp/xev"], text=True)
+            self.assertNotRegex(seen, "KeyPress|ButtonPress|MotionNotify")
 
     def test_an_image_built_from_this_version_works(self):
         desktop = run("up", "--image", self.own_image("RUN touch /extra"))
@@ -1503,7 +1613,7 @@ class Lifetime(unittest.TestCase):
         deskbox.record(recorded)
         deskbox.view(watched)
         deskbox.docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
-        worker = threading.Thread(target=deskbox.exec_, args=(executing, ["sleep", "18"]))
+        worker = threading.Thread(target=run, args=("exec", executing, "sleep", "18"))
         worker.start()
         time.sleep(16)
         self.assertEqual([exists(d) for d in (abandoned, recorded, watched, executing)], [False, False, True, True],

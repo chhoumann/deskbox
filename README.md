@@ -130,7 +130,7 @@ It takes about a second even if the app reacts at once, so it replaces guessed p
 
 ### Files, clipboard and network
 
-- **Files:** only the paths given to `--mount` are visible, read-only unless you add `:rw`. The home directory inside is empty and disappears with the desktop. `exec` runs a command inside, for example `deskbox exec "$id" cat /home/agent/.config/app/settings.json`. To copy a file out: `docker cp "deskbox-$id:/home/agent/drawing.svg" .`
+- **Files:** only the paths given to `--mount` are visible, read-only unless you add `:rw`. The home directory inside is empty and disappears with the desktop. `exec` runs a command inside for as long as you wait for it, for example `deskbox exec "$id" cat /home/agent/.config/app/settings.json`. To copy a file out: `docker cp "deskbox-$id:/home/agent/drawing.svg" .`
 - **Clipboard:** `deskbox exec "$id" xclip -o -selection clipboard` reads it. Use `ctrl+c` and `ctrl+v` in the app to fill and paste it.
 - **Network:** none by default. `up --network` gives internet access, and more: see [Isolation and security](#isolation-and-security).
 
@@ -199,7 +199,7 @@ The container is the only thing that holds the desktop. When its main process en
 </picture>
 </p>
 
-`deskbox` is one Python file without dependencies. It runs `docker`, and inside the container it calls [Cua Driver](https://github.com/trycua/cua), which reads the accessibility tree and sends real pointer and keyboard events. The rest are Ubuntu packages, among them Xvfb, Openbox, D-Bus, AT-SPI, ffmpeg and x11vnc, plus noVNC and websockify for the viewer.
+`deskbox` has two halves. The command on your machine is one Python file without dependencies. It runs `docker` and serves the shell and MCP. Everything that reads or changes a desktop is done by a program in the image, with one `docker exec` for each action. That program calls [Cua Driver](https://github.com/trycua/cua), which reads the accessibility tree and sends real pointer and keyboard events. [PROTOCOL.md](src/deskbox/image/PROTOCOL.md) describes what the two halves say to each other. The rest are Ubuntu packages, among them Xvfb, Openbox, D-Bus, AT-SPI, ffmpeg and x11vnc, plus noVNC and websockify for the viewer.
 
 Every download of the image is pinned: the base image by digest, Ubuntu packages by snapshot date, the others by SHA-256.
 
@@ -266,22 +266,22 @@ deskbox keeps an app you are testing away from your files, your screen and other
 - A window with more than about 5000 controls, such as a spreadsheet, is not listed completely. `see` says so.
 - The context menus of Qt and GTK 4 apps expose no entries. Click them by pixel.
 - It is not always clear which window of an app the controls belong to. `see` can then list those of another window or of both. This concerns windows in nearly the same place while a menu is open, or if one has no title or no controls of its own, and an app that is busy or scales itself. A window that moves at that moment can miss its controls. Use the screenshot there, or look again when the app is at rest.
-- `exec` output and saved recordings are read into host memory without a size limit. `exec` returns text only and exits with 1 when the command fails.
+- `exec` output and saved recordings are read into memory, in the desktop and on the host, without a size limit. `exec` returns text only and exits with 1 when the command fails.
 - If Cua Driver crashes inside a desktop, start a new one with `down` and `up`.
 - If the Docker client is killed in the first moments of `up`, a container in state "Created" can stay behind. It uses no CPU or memory, `list` does not show it, and `docker rm` with its name removes it.
 
 ## Contributing
 
-Issues and pull requests are welcome. Please open an issue before a large change. The aim is to stay one small file without Python dependencies.
+Issues and pull requests are welcome. Please open an issue before a large change. The aim is to stay small, on both sides of [the boundary](src/deskbox/image/PROTOCOL.md), and without Python dependencies.
 
 ```sh
 git clone https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
-uvx ruff check && uvx mypy
+uvx ruff check && uvx mypy && uvx vulture
 python3 -m tests.side_by_side    # about two minutes, with real desktops
 ```
 
-`./deskbox` runs the checkout. The tests remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to the image needs a new build under the same tag.
+`./deskbox` runs the checkout. The tests remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to anything in [the image](src/deskbox/image), which has most of the code, needs a new build under the same tag.
 
 To update the software in the image, change its pinned lines in [the Dockerfile](src/deskbox/image/Dockerfile) and the [third-party notices](src/deskbox/image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.
 

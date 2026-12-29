@@ -26,7 +26,7 @@ exclude = ["/website"]
 
 [tool.ruff]
 line-length = 120
-extend-include = ["src/deskbox/image/presskey", "src/deskbox/image/grab", "src/deskbox/image/accessible", "src/deskbox/image/lifeline", "scripts/cua-notices"]
+extend-include = ["scripts/cua-notices"]
 extension = { "" = "python" }
 
 [tool.ruff.lint]
@@ -36,3 +36,10 @@ ignore = ["B006", "B905"] # list defaults are the interface and never changed; z
 [tool.mypy]
 strict = true
 files = ["src", "scripts/cua-notices"]
+mypy_path = "src:src/deskbox/image/inside"
+explicit_package_bases = true
+
+[tool.vulture]
+paths = ["src", "scripts/cua-notices"]
+# Functions that only scripts in a desktop call, by name, and a field of ast that is set.
+ignore_names = ["blobs", "fill_field", "key_down", "key_up", "pixel", "wait_for", "returns"]
