@@ -48,11 +48,11 @@ main > section + section { margin-top: var(--s9); }
 /* Code with tabs and a copy button. */
 .snippet { background: var(--surface); border-radius: var(--radius); }
 .snippet-bar { display: flex; justify-content: space-between; padding: var(--s1) var(--s1) 0 var(--s1); }
-.tabs { display: flex; }
+.tabs { display: flex; min-width: 0; }
 .tabs button { min-width: var(--control); min-height: var(--control); padding-inline: var(--s3); font-size: var(--t-small); font-weight: 600; color: var(--ink-2); }
 .tabs button:hover { color: var(--ink); }
 .tabs [aria-selected="true"] { color: var(--ink); text-decoration: underline 2px; text-underline-offset: 8px; }
-.copy { display: grid; place-items: center; width: var(--control); height: var(--control); color: var(--ink-2); border-radius: var(--radius); }
+.copy { flex: none; display: grid; place-items: center; width: var(--control); height: var(--control); color: var(--ink-2); border-radius: var(--radius); }
 .copy:hover { color: var(--ink); }
 .snippet pre { padding: var(--s2) var(--s4) var(--s4); line-height: 24px; overflow-x: auto; }
 .snippet [data-file]::before { content: attr(data-file); display: block; color: var(--ink-2); } /* not part of what is copied */
@@ -61,6 +61,11 @@ main > section + section { margin-top: var(--s9); }
   .section-head { flex-direction: column; align-items: flex-start; }
   .switch button { min-width: 72px; min-height: var(--control); }
   .snippet pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+/* Too narrow for four tabs: they scroll, and the copy button keeps its size. */
+@media (max-width: 389px) {
+  .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tabs button { flex: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

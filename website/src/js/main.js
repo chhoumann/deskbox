@@ -116,7 +116,7 @@ function drawTimeline() {
 /** The call under a point of the track, or else the nearest one. Later marks lie on top. @param {number} clientX */
 function callAt(clientX) {
   const { left, width } = canvas.getBoundingClientRect()
-  const x = clientX - left + 0.5 // the middle of the pixel
+  const x = Math.floor(clientX) + 0.5 - left // the middle of the pixel
   const distances = calls.map((call) => {
     const [start, wide] = mark(call, width)
     return Math.max(0, start - x, x - start - wide)
@@ -196,12 +196,21 @@ $(".play", film).addEventListener("click", () => {
   else video.pause()
 })
 slider.addEventListener("input", () => pick(Number(slider.value)))
-timeline.addEventListener("pointerdown", (event) => timeline.setPointerCapture(event.pointerId))
+// A finger that starts on the track may be scrolling the page. It scrubs only once it has clearly moved sideways.
+const SIDEWAYS = 8 // pixels, more than a finger wobbles in a tap
+let press = { x: 0, y: 0, scrubs: false }
+timeline.addEventListener("pointerdown", (event) => {
+  press = { x: event.clientX, y: event.clientY, scrubs: event.pointerType !== "touch" }
+  timeline.setPointerCapture(event.pointerId)
+})
 timeline.addEventListener("pointermove", (event) => {
-  if (event.buttons & 1) pick(callAt(event.clientX))
+  if (!(event.buttons & 1)) return
+  const [across, down] = [Math.abs(event.clientX - press.x), Math.abs(event.clientY - press.y)]
+  press.scrubs ||= across > SIDEWAYS && across > down
+  if (press.scrubs) pick(callAt(event.clientX))
 })
 timeline.addEventListener("click", (event) => {
-  pick(callAt(event.clientX))
+  pick(callAt(event.pointerType === "touch" ? press.x : event.clientX)) // the click of a tap is rounded, up to a mark too far
   slider.focus({ preventScroll: true }) // for the arrow keys. Earlier, the press itself would take the focus away again
 })
 new ResizeObserver(drawTimeline).observe(canvas)

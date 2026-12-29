@@ -37,6 +37,13 @@ thead .new::before { background: var(--pointer); }
 .limits b { color: var(--ink); }
 .limits > p { grid-column: 2; margin-top: var(--s5); }
 
+/* Fixed columns, so that they stay in place when the numbers change. */
+@media (min-width: 761px) {
+  .chart { max-width: 760px; }
+  table { table-layout: fixed; }
+  .plot { width: 200px; }
+}
+@media (min-width: 761px) and (max-width: 860px) { .plot { width: 168px; } }
 @media (max-width: 1240px) {
   .result, .limits { grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
   .limits > p { grid-column: 1; margin-top: 0; }
