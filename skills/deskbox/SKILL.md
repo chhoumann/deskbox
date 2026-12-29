@@ -41,7 +41,7 @@ The first line of `see --still` starts with `Settled`, `Unchanged`, `Busy`, or `
 
 - **Settled** does not prove loading finished: waiting on a server with nothing moving looks done, and "apart from something small at X,Y" can be a slow progress bar (look there or raise `--quiet-ms`).
 - **Unchanged** means input may have missed or its effect comes later: look before repeating it.
-- **Render/export (`busy`/`timeout`):** Loop in a script with a long enough `--seconds`: `while still(seconds=60)["state"] in ("busy", "timeout"): pass`.
+- **Render/export (`busy`/`timeout`):** Loop in a script with a long enough `--seconds`: `while still(seconds=60)["state"] in ("busy", "timeout"): pass`. Use that loop only after starting work that will end; steady CPU use (~8%+, e.g. video, animation, or your own recorder, not `deskbox record`) keeps returning `busy` until `--seconds`. Otherwise, if `busy` returns, look at the screen and move on, using `--wait`/`wait_for` instead of calling `still` again.
 
 ## Rules
 
