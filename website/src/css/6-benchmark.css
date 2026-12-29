@@ -1,0 +1,59 @@
+.made { display: grid; grid-template-columns: 1777fr 1777fr 707fr; gap: var(--s5); margin-top: var(--s6); }
+.made img { width: 100%; }
+.made figcaption { margin-top: var(--s2); font-size: var(--t-small); line-height: 20px; color: var(--ink-2); }
+.result { display: grid; grid-template-columns: minmax(0, 1fr) 760px; gap: var(--s8); margin-top: var(--s7); }
+.finding p + p { margin-top: var(--s4); }
+.finding p { color: var(--ink-2); }
+.finding b { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+table { width: 100%; margin-top: calc(var(--s4) - 1px); border-collapse: collapse; font-size: var(--t-small); line-height: 20px; font-variant-numeric: tabular-nums; }
+th, td { vertical-align: top; }
+th { font-weight: 600; text-align: left; }
+thead th { padding-bottom: var(--s2); }
+tbody th, td { padding-block: var(--s1); }
+tbody tr:nth-child(odd) > * { padding-top: var(--s4); }
+td.seed, td.grade { color: var(--ink-2); }
+.seed { width: 56px; }
+th.seed { font-weight: 600; }
+.old, .new { width: 72px; text-align: right; }
+.grade { width: 144px; padding-left: var(--s5); white-space: nowrap; }
+.measure { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s3); }
+.unit { font-size: var(--t-small); line-height: 20px; color: var(--ink-2); }
+th.plot { font-weight: 400; color: var(--ink-2); }
+.plot { padding-right: var(--s2); }
+thead .old::before, thead .new::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
+thead .old::before { border: 1.5px solid var(--edge); }
+thead .new::before { background: var(--pointer); }
+.pair { position: relative; display: block; height: 20px; }
+.pair::before { content: ""; position: absolute; inset: 9.5px 0 auto; height: 1px; background: var(--line); }
+.pair i { position: absolute; top: 9px; height: 2px; background: var(--edge); transition: left 0.3s, width 0.3s; }
+.pair .was, .pair .now { top: 5px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; }
+.pair .was { background: var(--bg); border: 1.5px solid var(--edge); }
+.pair .now { background: var(--pointer); }
+
+.limits { display: grid; grid-template-columns: minmax(0, 1fr) 760px; column-gap: var(--s8); margin-top: var(--s7); }
+.limits li + li { margin-top: var(--s3); }
+.limits li { color: var(--ink-2); }
+.limits b { color: var(--ink); }
+.limits > p { grid-column: 2; margin-top: var(--s5); }
+
+/* Fixed columns, so that they stay in place when the numbers change. */
+@media (min-width: 761px) {
+  .chart { max-width: 760px; }
+  table { table-layout: fixed; }
+  .plot { width: 200px; }
+}
+@media (min-width: 761px) and (max-width: 860px) { .plot { width: 168px; } }
+@media (max-width: 1240px) {
+  .result, .limits { grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+  .limits > p { grid-column: 1; margin-top: 0; }
+}
+@media (max-width: 760px) {
+  .made { grid-template-columns: 1777fr 707fr; gap: var(--s4); }
+  .made figure:first-child { grid-column: 1 / -1; }
+  .plot, thead .old::before, thead .new::before { display: none; } /* the dots are the key to the plot */
+  tbody th { padding-right: var(--s2); }
+  .seed { width: 34px; }
+  .old, .new { width: 50px; }
+  .grade { width: 104px; padding-left: var(--s3); white-space: normal; }
+}

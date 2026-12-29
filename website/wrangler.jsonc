@@ -1,0 +1,16 @@
+{
+  "name": "deskbox-site",
+  "compatibility_date": "2026-12-01",
+  "preview_urls": true,
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    {
+      "pattern": "deskbox.bagerbach.com",
+      "custom_domain": true
+    }
+  ]
+}

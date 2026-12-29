@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>deskbox - a private Linux desktop for your coding agent</title>
+    <meta name="description" content="deskbox gives a coding agent a Linux desktop of its own in a Docker container, to test Electron, GTK, Qt and OpenGL apps from the shell or over MCP.">
+    <meta name="color-scheme" content="light dark">
+    <link rel="canonical" href="https://deskbox.bagerbach.com/">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://deskbox.bagerbach.com/">
+    <meta property="og:title" content="deskbox">
+    <meta property="og:description" content="A private Linux desktop for your coding agent">
+    <meta property="og:image" content="https://deskbox.bagerbach.com/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="The deskbox mark beside an Inkscape window in which an agent has drawn a poster">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="preload" href="fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="fonts/mona-sans-mono-400.woff2" as="font" type="font/woff2" crossorigin>
+    <script>try { document.documentElement.dataset.theme = localStorage.theme || "" } catch {}</script>
+    <link rel="stylesheet" href="site.css">
+    <link rel="modulepreload" href="js/dom.js">
+    <link rel="modulepreload" href="js/run.js">
+    <link rel="modulepreload" href="js/session.js">
+    <link rel="modulepreload" href="js/session-view.js">
+    <script type="module" src="js/main.js"></script>
+  </head>
+  <body>
+    <!-- Icons: Lucide, ISC License, https://lucide.dev/license -->
+    <svg hidden>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"/></symbol>
+    </svg>
+
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-head wrap">
+      <a class="brand" href="#main"><svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M12 1h2v14H2V6h10zM4 8v5h8V8z"/><rect x="6" y="9" width="2" height="2"/></svg>deskbox</a>
+      <nav aria-label="Page">
+        <a href="#session">Session</a>
+        <a href="#connect">Connect</a>
+        <a href="#benchmark">Benchmark</a>
+        <a href="#inside">Inside</a>
+      </nav>
+      <button class="theme" type="button" aria-label="Switch between light and dark"><svg class="icon to-dark" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon to-light" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap">
+        <div class="pitch">
+          <h1>A private Linux desktop for your coding agent</h1>
+          <p class="lead">It opens Electron, GTK, Qt and OpenGL apps, reads their controls, clicks, types and records video, all inside a Docker container. Nothing appears on your own screen.</p>
+          <div class="snippet">
+          <div class="snippet-bar"><div class="tabs" role="tablist" aria-label="Installer">
+            <button type="button" role="tab" id="install-uv-tab" aria-controls="install-uv" aria-selected="true">uv</button>
+            <button type="button" role="tab" id="install-uvx-tab" aria-controls="install-uvx" aria-selected="false" tabindex="-1">uvx</button>
+            <button type="button" role="tab" id="install-pipx-tab" aria-controls="install-pipx" aria-selected="false" tabindex="-1">pipx</button>
+          </div><button class="copy" type="button" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          <pre role="tabpanel" id="install-uv" aria-labelledby="install-uv-tab" tabindex="0"><code>uv tool install \
+git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
+          <pre role="tabpanel" id="install-uvx" aria-labelledby="install-uvx-tab" tabindex="0" hidden><code>uvx --from \
+git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3 \
+deskbox --help</code></pre>
+          <pre role="tabpanel" id="install-pipx" aria-labelledby="install-pipx-tab" tabindex="0" hidden><code>pipx install \
+git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
+        </div>
+          <p><a class="source" href="https://github.com/chhoumann/deskbox">Source on GitHub</a></p>
+        </div>
+
+        <figure class="film">
+          <video class="screen" width="1280" height="800" poster="media/run.webp" muted loop playsinline aria-label="Time-lapse of Inkscape. The agent traces hills, adds moons, text and stars, and ends with a finished poster of the phases of the moon."></video>
+          <div class="track">
+            <button class="play" type="button" aria-label="Play"><svg class="icon is-paused" aria-hidden="true"><use href="#i-play"/></svg><svg class="icon is-playing" aria-hidden="true"><use href="#i-pause"/></svg></button>
+            <div class="timeline"><canvas aria-hidden="true"></canvas><input type="range" min="0" max="103" step="1" value="0" aria-label="Call of the run"></div>
+            <output class="clock">0:00</output>
+          </div>
+          <p class="call" aria-hidden="true"><b>see</b> <span></span></p>
+          <figcaption>Claude Opus 5.6 draws a poster in Inkscape, 37 minutes at 80 times the speed. Each mark is one call.</figcaption>
+        </figure>
+      </section>
+
+      <section class="session wrap" id="session" aria-labelledby="session-title">
+        <div class="section-head">
+          <h2 id="session-title">See, act, see again</h2>
+          <div class="switch" role="group" aria-label="Interface">
+            <button type="button" data-mode="shell" aria-pressed="true">Shell</button>
+            <button type="button" data-mode="mcp" aria-pressed="false">MCP</button>
+          </div>
+        </div>
+        <ol class="steps">
+          <li><button type="button" aria-current="step">1&ensp;Open the app</button></li>
+          <li><button type="button">2&ensp;Click a control</button></li>
+          <li><button type="button">3&ensp;Pick a colour</button></li>
+          <li><button type="button">4&ensp;Draw with a script</button></li>
+          <li><button type="button">5&ensp;Open the dialog</button></li>
+          <li><button type="button">6&ensp;Save</button></li>
+          <li><button type="button">7&ensp;Check and leave</button></li>
+        </ol>
+        <div class="stage">
+          <div class="view">
+            <div class="screen desktop" data-step="1">
+              <img src="media/step-1.webp" width="1280" height="800" alt="A paint program with an empty canvas, filling a 1280x800 desktop">
+              <svg class="overlay" viewBox="0 0 1280 800" aria-hidden="true"></svg>
+              <button class="target" type="button" hidden></button>
+              <span class="readout" aria-hidden="true" hidden></span>
+            </div>
+            <div class="view-foot">
+              <p class="sent" aria-live="polite"></p>
+              <div class="pager">
+                <button type="button" class="prev" aria-label="Previous step"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+                <button type="button" class="next" aria-label="Next step"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="log" tabindex="0" role="region" aria-label="Commands and what they returned"></div>
+        </div>
+        <p class="note">A scripted session with deskbox 0.4.3, in which every command and result is real. The app is Drawing, a GTK paint program that the custom image <code>drawing</code> adds. Two clicks that close its welcome message and enlarge its window are cut.</p>
+      </section>
+
+      <section class="connect wrap" id="connect" aria-labelledby="connect-title">
+        <div class="connect-how">
+          <h2 id="connect-title">Over MCP or from a shell</h2>
+          <div class="snippet">
+          <div class="snippet-bar"><div class="tabs" role="tablist" aria-label="Client">
+            <button type="button" role="tab" id="connect-claude-tab" aria-controls="connect-claude" aria-selected="true">Claude Code</button>
+            <button type="button" role="tab" id="connect-codex-tab" aria-controls="connect-codex" aria-selected="false" tabindex="-1">Codex</button>
+            <button type="button" role="tab" id="connect-cursor-tab" aria-controls="connect-cursor" aria-selected="false" tabindex="-1">Cursor</button>
+            <button type="button" role="tab" id="connect-shell-tab" aria-controls="connect-shell" aria-selected="false" tabindex="-1">Shell</button>
+          </div><button class="copy" type="button" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          <pre role="tabpanel" id="connect-claude" aria-labelledby="connect-claude-tab" tabindex="0"><code>claude mcp add --scope user deskbox -- deskbox mcp</code></pre>
+          <pre role="tabpanel" id="connect-codex" aria-labelledby="connect-codex-tab" tabindex="0" hidden><code>codex mcp add deskbox -- deskbox mcp</code></pre>
+          <pre role="tabpanel" id="connect-cursor" aria-labelledby="connect-cursor-tab" tabindex="0" data-file="~/.cursor/mcp.json" hidden><code>{
+  "mcpServers": {
+    "deskbox": { "command": "deskbox", "args": ["mcp"] }
+  }
+}</code></pre>
+          <pre role="tabpanel" id="connect-shell" aria-labelledby="connect-shell-tab" tabindex="0" hidden><code>id=$(deskbox up --mount ~/app/dist)
+deskbox launch "$id" ~/app/dist/My.AppImage
+deskbox see "$id" --save shot.png
+deskbox click "$id" 804 480
+deskbox type "$id" "some text"
+deskbox down "$id"</code></pre>
+        </div>
+          <p>Run <code>deskbox up</code> once in a shell first. It downloads the image, about 330 MB, which can take longer than your client lets a tool call run.</p>
+          <p>You need Linux on x86_64, Docker 25 or newer, Python 3.10 or newer and 1.5&nbsp;GB of disk.</p>
+        </div>
+        <div class="commands">
+          <h3>16 commands, and the same 16 MCP tools</h3>
+          <dl>
+            <div><dt>up</dt><dd>Start a private desktop and print its id</dd></div>
+            <div><dt>launch</dt><dd>Start an app and wait for its window</dd></div>
+            <div><dt>see</dt><dd>Read the screen and list its controls</dd></div>
+            <div><dt>click</dt><dd>Click a point, with any button or a held key</dd></div>
+            <div><dt>type</dt><dd>Type into whatever has keyboard focus</dd></div>
+            <div><dt>key</dt><dd>Press keys or hotkeys, or hold one down</dd></div>
+            <div><dt>scroll</dt><dd>Turn the mouse wheel at a point</dd></div>
+            <div><dt>drag</dt><dd>Drag through two or more points</dd></div>
+            <div><dt>move</dt><dd>Hover, for menus and tooltips</dd></div>
+            <div><dt>focus</dt><dd>Bring a window to the front</dd></div>
+            <div><dt>script</dt><dd>Run a small Python script inside</dd></div>
+            <div><dt>exec</dt><dd>Run a command inside for its output</dd></div>
+            <div><dt>record</dt><dd>Record the screen to an MP4</dd></div>
+            <div><dt>view</dt><dd>Get a link for a person to watch live</dd></div>
+            <div><dt>list</dt><dd>List the running desktops on this host</dd></div>
+            <div><dt>down</dt><dd>Remove a desktop and everything in it</dd></div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="benchmark wrap" id="benchmark" aria-labelledby="benchmark-title">
+        <div class="section-head">
+          <h2 id="benchmark-title">0.4.0 did the same work for about half the cost of 0.2.0</h2>
+        </div>
+        <div class="made">
+          <figure><img src="media/lighthouse.webp" width="1040" height="585" loading="lazy" alt="A 3D render of a lighthouse on a small island at sunset, with a house, a jetty and a sailing boat"><figcaption>Blender</figcaption></figure>
+          <figure><img src="media/kettle.webp" width="800" height="450" loading="lazy" alt="A web banner for a red kettle, cut out of its photo and set against blurred hills at dusk"><figcaption>GIMP</figcaption></figure>
+          <figure><img src="media/poster.webp" width="480" height="679" loading="lazy" alt="A poster of the eight phases of the moon around the Earth, above layered hills"><figcaption>Inkscape</figcaption></figure>
+        </div>
+        <div class="result">
+          <div class="finding">
+            <p>Agents made the pictures above through the apps' own windows, on 0.4.0. They come from a benchmark of six hard tasks, each run with two seeds on both versions.</p>
+            <p>All 12 runs on 0.2.0 came to <b>$122.97</b> at list price, and all 12 on 0.4.0 to <b>$64.07</b>, which is 48% less. Nine pairs passed on both versions. In each of them 0.4.0 was cheaper, at 0.37x to 0.69x of the cost and 0.51x on average (geometric mean).</p>
+            <p>Agents on 0.4.0 looked at the screen 847 times instead of 2,963. Their context filled up and had to be summarised in 2 of 12 runs instead of 12 of 12.</p>
+          </div>
+          <div class="chart">
+            <div class="measure">
+              <div class="switch" role="group" aria-label="Measure">
+                <button type="button" data-measure="cost" aria-pressed="true">Cost</button>
+                <button type="button" data-measure="time" aria-pressed="false">Time</button>
+                <button type="button" data-measure="looks" aria-pressed="false">Looks</button>
+              </div>
+              <p class="unit">API list price</p>
+            </div>
+            <table>
+              <caption class="sr-only">Cost, time and number of looks of each run on deskbox 0.2.0 and 0.4.0</caption>
+              <thead><tr><th scope="col">Task</th><th scope="col" class="seed">Seed</th><th scope="col" class="plot">$0 to $20</th><th scope="col" class="old">0.2.0</th><th scope="col" class="new">0.4.0</th><th scope="col" class="grade">Grade, old&nbsp;/&nbsp;new</th></tr></thead>
+              <tbody>
+            <tr data-cost="18.86 13.03" data-time="135 146" data-looks="318 150"><th scope="rowgroup" rowspan="2">Blender</th><td class="seed">41</td><td class="plot"></td><td class="old">$18.86</td><td class="new">$13.03</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="18.11 10.52" data-time="145 151" data-looks="314 169"><td class="seed">42</td><td class="plot"></td><td class="old">$18.11</td><td class="new">$10.52</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="12.43 4.81" data-time="58 38" data-looks="412 94"><th scope="rowgroup" rowspan="2">Four apps in a chain</th><td class="seed">41</td><td class="plot"></td><td class="old">$12.43</td><td class="new">$4.81</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="11.93 4.37" data-time="71 46" data-looks="402 61"><td class="seed">42</td><td class="plot"></td><td class="old">$11.93</td><td class="new">$4.37</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="6.88 3.38" data-time="29 23" data-looks="170 20"><th scope="rowgroup" rowspan="2">Web console</th><td class="seed">41</td><td class="plot"></td><td class="old">$6.88</td><td class="new">$3.38</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="7.32 3.32" data-time="39 26" data-looks="228 19"><td class="seed">42</td><td class="plot"></td><td class="old">$7.32</td><td class="new">$3.32</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="7.20 4.29" data-time="60 49" data-looks="184 20"><th scope="rowgroup" rowspan="2">GIMP</th><td class="seed">41</td><td class="plot"></td><td class="old">$7.20</td><td class="new">$4.29</td><td class="grade">Partial / Partial</td></tr>
+            <tr data-cost="8.92 4.00" data-time="85 50" data-looks="216 102"><td class="seed">42</td><td class="plot"></td><td class="old">$8.92</td><td class="new">$4.00</td><td class="grade">Partial / Pass</td></tr>
+            <tr data-cost="9.12 3.49" data-time="44 34" data-looks="211 38"><th scope="rowgroup" rowspan="2">Inkscape</th><td class="seed">41</td><td class="plot"></td><td class="old">$9.12</td><td class="new">$3.49</td><td class="grade">Pass / Partial</td></tr>
+            <tr data-cost="7.54 3.37" data-time="34 37" data-looks="173 15"><td class="seed">42</td><td class="plot"></td><td class="old">$7.54</td><td class="new">$3.37</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="7.30 4.58" data-time="51 44" data-looks="173 103"><th scope="rowgroup" rowspan="2">LibreOffice Calc</th><td class="seed">41</td><td class="plot"></td><td class="old">$7.30</td><td class="new">$4.58</td><td class="grade">Pass / Pass</td></tr>
+            <tr data-cost="7.35 4.91" data-time="45 44" data-looks="162 56"><td class="seed">42</td><td class="plot"></td><td class="old">$7.35</td><td class="new">$4.91</td><td class="grade">Pass / Pass</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="limits">
+          <h3>What this does not show</h3>
+          <ul>
+            <li><b>That 0.4.0 is more able.</b> Both versions passed 10 of 12 runs, with no fails and two partial grades each (p&nbsp;=&nbsp;1.0).</li>
+            <li><b>That scripts alone save the money.</b> 0.4.0 also sends pictures of only what changed, can wait, and describes its tools differently.</li>
+            <li><b>That it is always faster.</b> Of the nine pairs that both passed, 0.4.0 was faster in six and 4 to 11% slower in three: both Blender pairs, which wait for renders, and one Inkscape pair.</li>
+            <li><b>That it holds for other models.</b> This was Claude Opus 5.6 at high effort, with two seeds for each task. Costs are API list prices and not a bill, and totals add up the unrounded costs.</li>
+          </ul>
+          <p>All 24 runs were audited afterwards. Each one did its work through the real apps, and none was lost or left out. In eight of the 0.4.0 runs, scripts also measured pixels on the screen to find shapes, which the rules allowed.</p>
+        </div>
+      </section>
+
+      <section class="inside wrap" id="inside" aria-labelledby="inside-title">
+        <h2 id="inside-title">One container for each desktop</h2>
+        <div class="diagram">
+          <div class="host">
+            <h3>Your machine</h3>
+            <div class="row r1"><b>Your agent</b><span>calls <code>deskbox</code> from a shell or over MCP</span></div>
+            <div class="row r2"><b>Folders you mount</b><span>and nothing else of your files</span></div>
+            <div class="row r3"><b>Your browser</b><span>only if you want to watch</span></div>
+          </div>
+          <div class="wires" aria-hidden="true">
+            <div class="wire r1"><code>docker exec</code></div>
+            <div class="wire r2"><code>--mount</code></div>
+            <div class="wire r3"><code>127.0.0.1</code></div>
+          </div>
+          <div class="container">
+            <h3>The container</h3>
+            <div class="row r1"><b>Cua Driver</b><span>lists controls over AT-SPI, takes screenshots and sends real pointer and key events</span></div>
+            <div class="row r2"><b>Same path, read-only</b><span>until you add <code>:rw</code></span></div>
+            <div class="row r3"><b>x11vnc and noVNC</b><span>show the screen, without control unless you allow it</span></div>
+            <div class="xscreen">
+              <p><b>Xvfb</b><span>1280x800</span></p>
+              <div class="xwindow"><i></i><b>Your app</b><span>Electron, GTK, Qt, OpenGL or WebGL, with its native file dialogs</span></div>
+              <p><span>Openbox manages the windows, ffmpeg records, and the clipboard is its own.</span></p>
+            </div>
+          </div>
+        </div>
+        <div class="facts">
+          <div>
+            <h3>Closed by default</h3>
+            <p>A desktop has no network, no Linux capabilities and nothing of your home directory. It gets 4 CPUs and 4 GB of memory. It is gone after <code>down</code>. Otherwise a desktop from the shell ends 30 minutes after its last command, and one from MCP as soon as the client disconnects. This protects your files from an app under test. It is not made to hold hostile software, because containers share the host's kernel.</p>
+          </div>
+          <div>
+            <h3>What it cannot do</h3>
+            <p>There is no Wayland, no GPU and no sound. arm64, macOS and Windows are not supported. For ordinary web pages, a browser automation tool such as Playwright is the better choice.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-foot wrap">
+      <p class="brand"><svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M12 1h2v14H2V6h10zM4 8v5h8V8z"/><rect x="6" y="9" width="2" height="2"/></svg>deskbox 0.4.3</p>
+      <ul>
+        <li><a href="https://github.com/chhoumann/deskbox/blob/main/LICENSE">MIT License</a></li>
+        <li><a href="https://github.com/chhoumann/deskbox#readme">Documentation</a></li>
+        <li><a href="https://github.com/chhoumann/deskbox/releases">Releases</a></li>
+        <li>By <a href="https://bagerbach.com">Christian Bager Bach Houmann</a></li>
+      </ul>
+    </footer>
+  </body>
+</html>
