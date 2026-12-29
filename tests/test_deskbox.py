@@ -1,4 +1,5 @@
-"""Runs against real desktops, and removes only those it started. Needs Docker and the image.
+"""Runs the program that `go build` made against real desktops, and removes only those it started. Needs Docker and the
+image that `./deskbox build` makes.
 
     python3 -m tests.side_by_side                          the classes side by side, about two minutes
     python3 -m unittest -v tests/test_deskbox.py           one class after the other, about four minutes
@@ -6,15 +7,10 @@
 """
 
 import base64
-import contextlib
-import importlib.machinery
-import importlib.util
-import io
 import json
 import os
 import queue
 import re
-import shlex
 import shutil
 import signal
 import socket
@@ -29,14 +25,14 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-CLI = Path(__file__).resolve().parent.parent / "deskbox"
-loader = importlib.machinery.SourceFileLoader("deskbox", str(CLI))
-deskbox = importlib.util.module_from_spec(importlib.util.spec_from_loader("deskbox", loader))
-sys.dont_write_bytecode = True
-loader.exec_module(deskbox)
+FIXTURES = Path(__file__).resolve().parent
+ROOT = FIXTURES.parent
+CLI = ROOT / "deskbox"
+VERSION = subprocess.check_output([CLI, "--version"], text=True).strip()
+IMAGE = f"deskbox:{VERSION}"
 # What runs in the desktop. Its modules load without an X server, so tests can call them here.
-INSIDE = CLI.resolve().parent / "image/inside"
-sys.path.insert(0, str(INSIDE))
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "image/inside"))
 import act  # noqa: E402
 import answer  # noqa: E402
 import controls  # noqa: E402
@@ -49,7 +45,6 @@ import still  # noqa: E402
 import x11  # noqa: E402
 
 
-FIXTURES = Path(__file__).resolve().parent
 os.environ.pop("DESKBOX_VIEW_ADDRESS", None)  # one test sets it
 
 
@@ -59,12 +54,25 @@ def run(*args: str, ok: bool = True) -> str:
     return (done.stdout + done.stderr).strip()
 
 
+def docker(*args: str) -> str:
+    return subprocess.check_output(["docker", *args], text=True)
+
+
+def leased(image: str, seconds: int) -> str:
+    """Starts a desktop as `up` does, but one that ends sooner or has another image."""
+    desktop = os.urandom(3).hex()
+    docker("run", "--rm", "-d", "--init", "--name", f"deskbox-{desktop}", "--label", "deskbox", "--network", "none",
+           image, "lease", str(seconds))
+    docker("exec", f"deskbox-{desktop}", "sh", "-c", "until [ -e /tmp/ready ]; do sleep 0.1; done")
+    return desktop
+
+
 def changed(old: bytes, new: bytes) -> list[tuple[int, int, int, int]]:
     return pictures.around(pictures.tiles(old, new))
 
 
 def exists(desktop: str) -> bool:
-    return bool(deskbox.docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
+    return bool(docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
 
 
 def gone_within(desktop: str, seconds: float) -> bool:
@@ -505,70 +513,26 @@ class Pure(unittest.TestCase):
             self.assertIn(drawn, see.see(find="canvas").text, "find shows it all")
             self.assertNotIn("did not appear", see.see(wait="0 1 2 3", wait_seconds=0).text)
 
-    def test_mounts_that_would_expose_the_host_are_refused(self):
-        real_home = Path.home()
-        with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "link").symlink_to("/proc")
-            os.environ["HOME"], before = folder, os.environ["HOME"]
-            self.addCleanup(os.environ.__setitem__, "HOME", before)
-            for path in ("", ":rw", "//proc", "/proc", "/proc/1", "/sys", "/dev/shm", "/run", "/var/run/docker.sock",
-                         "/tmp", "/", "/home", str(real_home), f"{folder}/link", f"{folder}/link/self",
-                         f"{real_home}/../{real_home.name}"):
-                with self.subTest(path), self.assertRaisesRegex(deskbox.Problem, "refused|no such file"):
-                    deskbox.mount_option(path)
-            for path in ("/etc", "//etc"):
-                with self.subTest(path), self.assertRaisesRegex(deskbox.Problem, "would hide the desktop's own /etc"):
-                    deskbox.mount_option(path)
-            with self.assertRaisesRegex(deskbox.Problem, "no such file"):
-                deskbox.mount_option("~nosuchuser/x")
-            self.assertIn(folder, deskbox.mount_option(folder))
-
     def test_the_readme_names_this_version(self):
-        readme = (FIXTURES.parent / "README.md").read_text()
+        readme = (ROOT / "README.md").read_text()
         named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
-        self.assertEqual(set(named), {deskbox.VERSION})
+        self.assertEqual(set(named), {VERSION})
 
     def test_the_help_names_the_limits_of_the_image(self):
         """The help is on the host, and what it describes is not."""
+        client = Client()
+        self.addCleanup(client.close)
+        client.send("tools/list")
+        tools = {tool["name"]: tool for tool in client.reply()["result"]["tools"]}
+
         def about(name):
-            return " ".join(" ".join(entry["description"] for entry in deskbox.schema(deskbox.COMMANDS[name])
-                                     ["properties"].values() if "description" in entry).split())
+            return " ".join(entry.get("description", "") for entry in tools[name]["inputSchema"]["properties"].values())
 
         self.assertIn(f"At most {act.HOLD_MS}", about("key"))
         self.assertIn(f"at most {answer.LONGEST}", about("script"))
         self.assertIn(f"{still.QUIET * 1000:g} if not given", about("see"))
         self.assertIn(f"{still.SECONDS} with still", about("see"))
-        self.assertIn(f"still(quiet={still.QUIET}, seconds={still.SECONDS})", deskbox.script.__doc__)
-
-    def test_the_image_names_this_version(self):
-        dockerfile = (CLI.resolve().parent / "image/Dockerfile").read_text()
-        self.assertEqual(re.findall(r"^ENV DESKBOX_VERSION=(.*)$", dockerfile, re.M), [deskbox.VERSION])
-
-    def resolve_image(self, *present: str, online: bool = False) -> tuple[str, list[str]]:
-        """The image that up uses when Docker has these, and what it pulled."""
-        pulled = []
-
-        def docker(command, *args):
-            if command == "images":
-                return b"id" if args[-1] in present else b""
-            pulled.append(args[-1])
-            if not online:
-                raise deskbox.Problem("denied")
-            return b""
-
-        with mock.patch.object(deskbox, "docker", docker), contextlib.redirect_stderr(io.StringIO()):
-            return deskbox.default_image(), pulled
-
-    def test_a_locally_built_image_is_used_before_the_published_one(self):
-        built, published = deskbox.IMAGES
-        self.assertEqual(self.resolve_image(built, published), (built, []))
-        self.assertEqual(self.resolve_image(published), (published, []))
-        self.assertEqual(self.resolve_image(online=True), (published, [published]))
-        with self.assertRaisesRegex(deskbox.Problem, "denied\nBuild it on this host") as failed:
-            self.resolve_image()
-        folder = shlex.split(str(failed.exception))[-1]
-        self.assertTrue(Path(folder, "Dockerfile").is_file(), "the error must name a folder that can be built")
-
+        self.assertIn(f"still(quiet={still.QUIET}, seconds={still.SECONDS})", tools["script"]["description"])
 
     def test_a_script_reaches_nothing_but_its_functions(self):
         for code in ("import os", "().__class__", "'{0.__class__}'.format(1)", "str.format('{0}', 1)", "__builtins__",
@@ -905,7 +869,7 @@ class Boundary(unittest.TestCase):
         cls.desktop = run("up")
         cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
 
-    def start(self, tool: str, client: str = "", version: str = deskbox.VERSION, **arguments) -> subprocess.Popen:
+    def start(self, tool: str, client: str = "", version: str = VERSION, **arguments) -> subprocess.Popen:
         child = subprocess.Popen(["docker", "exec", "-i", f"deskbox-{self.desktop}", "inside", version],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         child.stdin.write(json.dumps({"tool": tool, "arguments": arguments, "client": client}).encode() + b"\n")
@@ -1018,7 +982,7 @@ class Fields(unittest.TestCase):
     def setUpClass(cls):
         cls.image = f"deskbox-test:{os.urandom(4).hex()}"
         electron = "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-x64.zip"
-        recipe = f"""FROM {deskbox.default_image()}
+        recipe = f"""FROM {IMAGE}
             RUN apt-get update && apt-get install -y --no-install-recommends python3-pyqt5 python3-gi gir1.2-gtk-4.0
             ADD --checksum=sha256:fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3 {electron} /tmp/e.zip
             RUN python3 -m zipfile -e /tmp/e.zip /opt/electron && chmod -R a+rX /opt/electron \\
@@ -1499,7 +1463,9 @@ class Isolation(unittest.TestCase):
             self.assertFalse(Path(odd, "x").exists(), "a mount without :rw must be read-only")
             run("exec", desktop, "touch", f"{shared}/x")
             self.assertTrue(Path(shared, "x").exists())
-            host = json.loads(deskbox.docker("inspect", f"deskbox-{desktop}"))[0]["HostConfig"]
+            container = json.loads(docker("inspect", f"deskbox-{desktop}"))[0]
+            self.assertEqual(container["Args"][-2:], ["lease", "1800"], "the README says 30 minutes")
+            host = container["HostConfig"]
             self.assertEqual((host["NetworkMode"], host["CapDrop"], host["SecurityOpt"], host["Privileged"]),
                              ("none", ["ALL"], ["no-new-privileges"], False))
 
@@ -1533,34 +1499,32 @@ class Isolation(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["curl", "-s", "-o", "/dev/null", f"http://{host}:{port}/"]).returncode, 0)
 
 
+class LostViewer(unittest.TestCase):
     def test_a_viewer_whose_machine_vanished_is_let_go(self):
+        """In a class of its own, because it takes the two minutes that such a viewer counts."""
         done = subprocess.run(
             ["docker", "run", "--rm", "--init", "--network", "none", "--cap-add", "NET_ADMIN",
-             "--entrypoint", "python3", "--mount", f"type=bind,source={CLI.resolve()},target=/deskbox,readonly",
-             "--mount", f"type=bind,source={FIXTURES},target=/tests,readonly",
-             deskbox.default_image(), "/tests/lost_viewer.py"], capture_output=True, text=True)
-        self.assertEqual(done.stdout.strip(), "let go", done.stderr)
+             "--entrypoint", "python3", "--mount", f"type=bind,source={CLI},target=/deskbox,readonly",
+             "--mount", f"type=bind,source={FIXTURES},target=/tests,readonly", IMAGE, "/tests/lost_viewer.py"],
+            capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for viewer, seconds in json.loads(done.stdout).items():
+            self.assertTrue(110 < seconds < 130, f"the {viewer} viewer counted for {seconds} more seconds")
 
 
 class Lifetime(unittest.TestCase):
-    def test_starts_from_an_installed_package(self):
+    def test_the_program_needs_no_other_file(self):
         with tempfile.TemporaryDirectory() as folder:
-            for command in ([sys.executable, "-m", "venv", folder],
-                            [f"{folder}/bin/pip", "install", "--quiet", str(FIXTURES.parent)]):
-                done = subprocess.run(command, capture_output=True, text=True)
-                self.assertEqual(done.returncode, 0, done.stderr)
-            installed = f"{folder}/bin/deskbox"
-            desktop = subprocess.check_output([installed, "up"], text=True).strip()
+            alone = shutil.copy(CLI, folder)
+            desktop = subprocess.check_output([alone, "up"], text=True, cwd=folder).strip()
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
-            link = subprocess.check_output([installed, "view", desktop], text=True)
+            link = subprocess.check_output([alone, "view", desktop], text=True, cwd=folder)
             self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
-            shipped = {path.name for path in Path(folder).glob("lib/python*/site-packages/deskbox/image/*")}
-        self.assertEqual(shipped, set(os.listdir(CLI.resolve().parent / "image")))
 
     def own_image(self, *lines: str) -> str:
         """An image that a user built from the one of this version."""
         name = f"deskbox-test:{os.urandom(4).hex()}"
-        recipe = "\n".join([f"FROM {deskbox.default_image()}", *lines])
+        recipe = "\n".join([f"FROM {IMAGE}", *lines])
         subprocess.run(["docker", "build", "-q", "-t", name, "-"], input=recipe.encode(), check=True,
                        capture_output=True)
         self.addCleanup(subprocess.run, ["docker", "rmi", name], capture_output=True)
@@ -1569,7 +1533,7 @@ class Lifetime(unittest.TestCase):
     def test_an_image_of_another_version_is_refused(self):
         for label, version in (("0.0.1", "0.0.1"), ('""', "before 0.2.1")):
             image = self.own_image(f"LABEL deskbox.version={label}")
-            self.assertIn(f"was built from deskbox {version}, and this is {deskbox.VERSION}. Build it again FROM",
+            self.assertIn(f"was built from deskbox {version}, and this is {VERSION}. Build it again FROM",
                           run("up", "--image", image, ok=False))
 
     def test_a_desktop_of_another_version_gets_no_input(self):
@@ -1579,16 +1543,14 @@ class Lifetime(unittest.TestCase):
                  ("script", "key('a')"))
         for name, lines in (("0.0.1", ["ENV DESKBOX_VERSION=0.0.1", "LABEL deskbox.version=0.0.1"]),
                             ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/inside"])):
-            image, desktop = self.own_image(*lines), f"old{os.urandom(3).hex()}"
-            subprocess.run(["docker", "run", "--rm", "-d", "--init", "--name", f"deskbox-{desktop}", "--label",
-                            "deskbox", "--network", "none", image, "lease", "120"], check=True, capture_output=True)
+            desktop = leased(self.own_image(*lines), 120)
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
             within = ["docker", "exec", f"deskbox-{desktop}", "sh", "-c"]
-            subprocess.run([*within, "until [ -e /tmp/ready ]; do sleep 0.1; done; xev >/tmp/xev 2>&1 & "
-                            "until grep -q Expose /tmp/xev; do sleep 0.1; done"], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([*within, "xev >/tmp/xev 2>&1 & until grep -q Expose /tmp/xev; do sleep 0.1; done"],
+                           check=True, stdout=subprocess.DEVNULL)
             for tool, *arguments in calls:
                 with self.subTest(f"{tool} in {name}"):
-                    self.assertIn(f"Desktop {desktop} runs deskbox {name}, and this is {deskbox.VERSION}. Start a new",
+                    self.assertIn(f"Desktop {desktop} runs deskbox {name}, and this is {VERSION}. Start a new",
                                   run(tool, desktop, *arguments, ok=False))
             seen = subprocess.check_output([*within, "cat /tmp/xev"], text=True)
             self.assertNotRegex(seen, "KeyPress|ButtonPress|MotionNotify")
@@ -1601,18 +1563,16 @@ class Lifetime(unittest.TestCase):
     def test_starts_for_any_host_user(self):
         output = subprocess.run(
             ["docker", "run", "--rm", "--init", "--network", "none", "--cap-drop", "ALL", "--user", "1234:1234",
-             deskbox.default_image(), "lease", "0"], capture_output=True, text=True)
+             IMAGE, "lease", "0"], capture_output=True, text=True)
         self.assertEqual(output.returncode, 0, output.stderr)
 
     def test_who_keeps_a_desktop_alive(self):
-        self.addCleanup(setattr, deskbox, "LEASE_SECONDS", deskbox.LEASE_SECONDS)
-        deskbox.LEASE_SECONDS = 8
-        abandoned, recorded, watched, executing = (deskbox.up() for _ in range(4))
+        abandoned, recorded, watched, executing = (leased(IMAGE, 8) for _ in range(4))
         for desktop in (watched, executing):
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
-        deskbox.record(recorded)
-        deskbox.view(watched)
-        deskbox.docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
+        run("record", recorded)
+        run("view", watched)
+        docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
         worker = threading.Thread(target=run, args=("exec", executing, "sleep", "18"))
         worker.start()
         time.sleep(16)
@@ -1629,6 +1589,25 @@ class Lifetime(unittest.TestCase):
         time.sleep(0.5)
         os.kill(client.process.pid, signal.SIGKILL)
         self.assertTrue(gone_within(first, 5) and gone_within(second, 5))
+
+
+    def test_killing_the_client_removes_its_desktops(self):
+        """It is the client that is killed here, and deskbox has to notice."""
+        code = """if True:
+            import json, subprocess, sys
+            server = subprocess.Popen([sys.argv[1], "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            for tool, arguments in ("up", {}), ("exec", {"command": ["sleep", "600"]}):
+                server.stdin.write(json.dumps({"id": tool, "method": "tools/call", "params": {
+                    "name": tool, "arguments": arguments}}).encode() + b"\\n")
+                server.stdin.flush()
+                print(json.loads(server.stdout.readline())["result"]["content"][0]["text"], flush=True)"""
+        client = subprocess.Popen([sys.executable, "-c", code, CLI], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(client.communicate)
+        desktop = client.stdout.readline().strip()
+        while "sleep 600" not in run("exec", desktop, "ps", "ax"):
+            pass
+        client.kill()
+        self.assertTrue(gone_within(desktop, 5))
 
 
 class Mcp(unittest.TestCase):
