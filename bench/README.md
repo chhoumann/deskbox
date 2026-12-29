@@ -59,7 +59,7 @@ The agent gets no instructions, skills, memory or personal settings of your Clau
 | `highlight.mp4` | what happened, without the waiting |
 | `annotated.mp4` | the whole run with a line below the desktop: task, version, time, steps, running cost |
 | `video.mkv` | the untouched recording |
-| `transcript.jsonl`, `calls.jsonl`, `shots/` | what the agent said, did and saw |
+| `transcript.jsonl`, `calls.jsonl`, `shots/` | what the agent said, did and saw. The pictures of call 7 are `0007.png`, `0007-2.png` and so on |
 | `eye.json` | for Blender, Inkscape and GIMP: what a second model thinks of the picture |
 
 ### Grades

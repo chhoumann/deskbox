@@ -109,10 +109,9 @@ def call(request: Any, params: dict[str, Any], number: int, previous: threading.
         reply = server.ask("tools/call", {"name": name, "arguments": arguments})
     result = reply.get("result", {})
     content, meta = result.get("content", []), result.get("_meta", {})
-    for part in content:
-        if part["type"] == "image":
-            (out / "shots").mkdir(exist_ok=True)
-            (out / "shots" / f"{number:04}.png").write_bytes(base64.b64decode(part["data"]))
+    for i, part in enumerate((p for p in content if p["type"] == "image"), 1):
+        (out / "shots").mkdir(exist_ok=True)
+        (out / "shots" / f"{number:04}{f'-{i}' if i > 1 else ''}.png").write_bytes(base64.b64decode(part["data"]))
     text = "\n".join(p["text"] for p in content if p["type"] == "text")
     if "script" in rule:  # the source tells little, so its server says what it typed
         entry["typed"] = meta.get("typed")

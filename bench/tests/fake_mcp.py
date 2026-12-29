@@ -1,6 +1,7 @@
-"""A scripted MCP server with one tool: fake_mcp.py [die]. It writes its environment to its log, and with die it ends at
-the second call."""
+"""A scripted MCP server with one tool: fake_mcp.py [die | pictures]. It writes its environment to its log. With die it
+ends at the second call, and with pictures each answer has three."""
 
+import base64
 import json
 import os
 import sys
@@ -21,5 +22,7 @@ for line in sys.stdin:
         calls += 1
         if calls == 2 and "die" in sys.argv:
             sys.exit(1)
-        result = {"content": [{"type": "text", "text": f"call {calls}"}]}
+        pictures = [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(f"{calls}.{i}".encode()).decode()}
+                    for i in (1, 2, 3)] if "pictures" in sys.argv else []
+        result = {"content": [{"type": "text", "text": f"call {calls}"}, *pictures]}
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
