@@ -32,12 +32,12 @@ You need Linux on x86_64, Docker 25 or newer that your user can run, Python 3.10
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.4.3
-pipx install git+https://github.com/chhoumann/deskbox@v0.4.3
-pip install git+https://github.com/chhoumann/deskbox@v0.4.3     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.5.0
+pipx install git+https://github.com/chhoumann/deskbox@v0.5.0
+pip install git+https://github.com/chhoumann/deskbox@v0.5.0     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.3 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.5.0 deskbox --help`.
 
 ### From the shell
 
@@ -86,15 +86,45 @@ Other clients take the command `deskbox` with the argument `mcp`. A client with 
 - **`see` prints `@ x y` for each control in view.** Pass those numbers to `click`. They are also pixels of the 1280x800 screenshot, so you can click things that have no control: canvases, games, and the native file dialogs of Electron apps. `--find TEXT` also searches controls that are not in view, and `--all` lists them.
 - **Look after you act.** An action reports that input was sent, not that the app reacted. Run `see` again, and check the result in the app's files where you can. While an app starts it can show one screen briefly and then another, so wait for text that only the screen you want has.
 - **Trust the screenshot for state.** Some apps report switches and boxes wrongly or not at all: Obsidian's own toggles say `checked=false` while they are on. Chromium and Electron apps do not report the values of dropdowns, nor of editors that keep each line in a block of its own. The lines of these are listed below the editor.
-- **To let something load or settle,** use `see "$id" --wait-seconds 5` without `--wait`. It waits that long and then reads the screen.
+- **To let something load or settle,** use `see "$id" --still`. It returns soon after the screen has reacted to your last input and come to rest, instead of after a guessed time. More in [Wait](#wait).
 - **The text of a canvas** can be long, so `see` shows only its end, after "...". `--find` shows all of it.
 - **`--wait` can miss short messages.** It reads the screen about once a second in a large app. Wait for what stays, such as the new window title, or check the saved file.
+
+### Wait
+
+Three ways, and the first that fits is the best:
+
+| Wait for | With | In a script |
+|:---|:---|:---|
+| A text or a window that you know will come | `see "$id" --wait "Export done"` | `wait_for("Export done")` |
+| The end of whatever your last input started | `see "$id" --still` | `still()` |
+| A fixed time | `see "$id" --wait-seconds 5` | `sleep(5)` |
+
+`--still` compares the screen with the one just before your last input. Its first line, and the `state` that `still()` returns, say what it saw:
+
+- **Settled:** the screen has changed since your last input, has been still for 0.8 s, and the apps are idle. Something small can go on moving in one place, and the line then says where.
+- **Unchanged:** 2 s after your last input nothing has changed, or only something small or the row under the pointer, such as a button that lit up. The input may have missed, or its effect comes later.
+- **Busy:** nothing has moved for 4 s, but an app is still computing. After starting a render or an export, repeat the wait until it says something else: `while still(seconds=60)["state"] in ("busy", "timeout"): pass`.
+- **Timeout:** it did not settle within 10 s. Set another limit with `--wait-seconds`, or `still(seconds=60)`.
+
+It takes about a second even if the app reacts at once, so it replaces guessed pauses of a second or more, not shorter ones. A text cursor, a clock or a small spinner does not hold it up, and does not count as the effect of your input. A progress bar holds it up while it grows by at least 25 pixels a second. A slower one looks like a clock, so look at the place that the line names, or raise `--quiet-ms`. A bar that starts over in the same place, such as one for each file, is waited for only the first time, and an animated bar wider than about 400 pixels always runs into the timeout. Something small that moves along makes the wait about a second longer. A page on which many numbers change at different places, such as a monitor, can hold it up until the timeout.
+
+**A still screen does not prove that a load is finished.** An app that waits for a server or a timer, with nothing moving and nothing to compute, looks the same as one that is done. In tests, answers that started up to 1.9 s late and pauses up to 0.7 s were waited out, and longer pauses often not. A late answer is missed if anything larger than a button changes first: a menu or a dialog that closes, or text that you typed. After those, and if a load can pause, wait for a text or a window that only the result has. `--quiet-ms 2500`, or `still(quiet=2.5)`, waits out pauses that are shorter than that.
 
 ### Control the app
 
 - **Hold a key** with `deskbox key "$id" w --hold-ms 1500`, for games and press-and-hold controls.
 - **Draw a curve** by giving `drag` more points: `deskbox drag "$id" 100 300 140 260 200 250 260 290` is one stroke through all four.
 - **Fast or repetitive work:** `deskbox script "$id" "$(cat play.py)"` runs a small Python script in the desktop, for games, moving targets and long forms. It has only the functions that `deskbox script --help` lists, and no files, processes or network. It ends when you stop the command.
+- **Helpers:** a function that a script defines can be used by all later scripts in the same desktop, together with the constants it uses, such as `FOLDER = "/tmp/out"`: what the script sets once, outside functions, to a plain value. Each function keeps its own. It stays even if its script fails or is stopped. Defining it again replaces it. Other variables do not stay. A function with a decorator, computed default values or the name of a built-in one does not either, and a note in the output says so.
+- **Fill a text field** with `fill_field(point, text)` in a script. It clicks the field, replaces what it holds, and reads it back.
+  - It returns `True` if the app confirms the text. If the field holds something else, the script stops.
+  - It returns `False` if the app does not describe itself to assistive programs, such as Blender and GIMP, or if the field is a web editor with a block for each line. The script's output then names the field for you to check.
+  - It types nothing, and the script stops, if the click did not put the keyboard in a text field at that point, if the text has a tab, or if it has a line break and the field is not known to take several lines. A tab would go to the next field, and Return can send off a form.
+  - A few fields are refused although they have the keyboard, such as the name in the native file dialogs of Electron apps, which do not describe their fields. Use `click`, `key` and `type` there.
+  - Many apps take over a value only after Tab or Return, which you send yourself.
+  - Of a password field it checks the length only, and no error quotes a line of a script that uses `fill_field`. GTK 4 apps do not always tell that a field is for passwords. `see` lists the text of such a field, and `fill_field` names it if it is not the one you gave.
+  - It takes about a quarter of a second. A refusal takes 2 seconds, and longer in a page with thousands of elements.
 - **Restart an app** by closing it and running `launch` again. Its settings stay until the desktop ends.
 - **Record a video** with `deskbox record "$id"`, then `deskbox record "$id" --save run.mp4` to stop.
 
@@ -180,18 +210,18 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.4.3
+FROM ghcr.io/chhoumann/deskbox:0.5.0
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
 To build the deskbox image yourself, which takes a few minutes:
 
 ```sh
-git clone --branch v0.4.3 https://github.com/chhoumann/deskbox && cd deskbox
+git clone --branch v0.5.0 https://github.com/chhoumann/deskbox && cd deskbox
 docker build -t "deskbox:$(./deskbox --version)" src/deskbox/image
 ```
 
-Then use `FROM deskbox:0.4.3` in your own.
+Then use `FROM deskbox:0.5.0` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
 
@@ -228,6 +258,7 @@ deskbox keeps an app you are testing away from your files, your screen and other
 **Speed**
 
 - `up` takes about 0.6 s once the image is on the host, measured on a 16-thread machine.
+- `still()` took 1.3 s on average and 1.2 s in the median, measured from the input in 121 waits in 10 desktop apps and a browser. The times in [Wait](#wait) come from 164 other recorded reactions of such apps.
 - `see` takes about 0.3 to 0.4 s in most apps, also in those that expose no controls, and 0.6 to 1 s in large ones such as Inkscape or a long web form.
 
 **Edge cases**
