@@ -16,6 +16,7 @@
 .hero h1 { margin-top: -8px; }
 .lead { margin-top: var(--s5); font-size: var(--t-lead); line-height: 1.4; color: var(--ink-2); }
 .pitch .snippet { margin-top: var(--s6); }
+.whole { white-space: nowrap; }
 .source { display: inline-flex; align-items: center; min-height: var(--control); margin-top: var(--s4); font-weight: 600; }
 
 .track { display: flex; align-items: center; margin-top: var(--s3); }
