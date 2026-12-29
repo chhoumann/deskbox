@@ -1,9 +1,12 @@
 """One desktop, as the harness and the tasks see it. The agent never gets this."""
 
 import io
+import os
 import re
+import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +24,9 @@ def quote(text: str) -> str:
 
 class Box:
     def __init__(self, arm: Arm) -> None:
-        self.cli = arm.cli
+        self.cli, self.image = arm.cli, arm.image
+        self.recorder: subprocess.Popen[bytes] | None = None
+        self.film: Path | None = None  # the folder in which the recorder works
         try:
             self.id = self.cli.up(image=arm.image)
         except self.cli.Problem as problem:
@@ -82,29 +87,53 @@ class Box:
                          check=False, root=True)
         for files in (done.stdout, hidden.stdout):
             tarfile.open(fileobj=io.BytesIO(files)).extractall(folder, filter="data")
+        if self.film:
+            shutil.copy(self.film / "windows.log", folder / "var/bench")
 
     def down(self) -> None:
         subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
         if child := self.cli.mcp_owned.pop(self.id, None):
             child.wait()
+        self.end_recorder()
+        if self.film:
+            shutil.rmtree(self.film)
+            self.film = None
 
-    # A command that adds the titles of the windows that are open now to a log, each title once.
-    TITLES = ("cd /var/bench && touch windows.log && { xwininfo -root -tree 2>/dev/null | grep -oE '\"[^\"]+\"' | "
-              "cat windows.log - | sort -u >windows.log.$$; mv windows.log.$$ windows.log; }")
+    # Runs in the recorder's container until its stdin gives a line, or closes: then nobody wants the files. The titles
+    # of the windows are added to a log every second, each title once, and once more at the end.
+    RECORDER = """cd /film && : >windows.log && date +%s.%N
+ffmpeg -y -v error -f x11grab -framerate 15 -video_size 1280x800 -i $DISPLAY -c:v libx264 -preset ultrafast -crf 24 \\
+  -pix_fmt yuv420p video.mkv 2>record.log </dev/null & film=$!
+while xwininfo -root -tree 2>/dev/null | grep -oE '"[^"]+"' | sort -u - windows.log >titles && mv titles windows.log &&
+  ! [ -e stop ]; do sleep 1; done & titles=$!
+read -r keep; : >stop; wait $titles; kill $film 2>/dev/null; wait $film; [ "$keep" ] || rm -f *"""
 
     def record(self) -> None:
-        """Starts the video, and the log of window titles that the breach scan reads."""
+        """Starts the video, and the log of window titles that the breach scan reads. Both run in a container beside the
+        desktop that shares its network, and with it the screen. In the desktop they would count as an app at work, for
+        which deskbox waits when the agent asks for a still screen."""
         # From here on writelog.c writes down who writes files. What setup() did is not in it.
         self.sh("umask 0; : >/var/bench/writes.jsonl; : >/var/bench/started")
-        self.recording = time.time()
-        # Each look is written before the next one. A pipe that runs all the time would keep titles in its buffers.
-        self.sh(f"(setsid sh -c {quote(f'while {self.TITLES}; do sleep 1; done')} >/dev/null 2>&1 </dev/null &)")
-        self.sh("(setsid ffmpeg -y -v error -f x11grab -framerate 15 -video_size 1280x800 -i $DISPLAY -c:v libx264 "
-                "-preset ultrafast -crf 24 -pix_fmt yuv420p /tmp/trial.mkv >/tmp/record.log 2>&1 </dev/null & "
-                "echo $! >/tmp/trial.pid)")
+        self.film = Path(tempfile.mkdtemp(prefix="bench-film-"))
+        # Like the desktop, it ends when this process ends, however it does.
+        self.recorder = subprocess.Popen(
+            ["docker", "run", "--rm", "-i", "--network", f"container:{self.container}", "--cap-drop", "ALL",
+             "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
+             "-v", f"{self.film}:/film", "--entrypoint", "sh", self.image, "-c", self.RECORDER],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert self.recorder.stdout
+        if not (began := self.recorder.stdout.readline()):
+            raise Infra("the recorder did not start")
+        self.recording = float(began)
 
     def stop_recording(self, path: Path) -> None:
-        self.sh(self.TITLES, check=False)
         self.sh("chmod 444 /var/bench/writes.jsonl", check=False)  # what collect() writes is not the agent's
-        path.write_bytes(self.sh("kill -INT $(cat /tmp/trial.pid); while kill -0 $(cat /tmp/trial.pid) 2>/dev/null; "
-                                 "do sleep 0.05; done; cat /tmp/trial.mkv", check=False).stdout)
+        self.end_recorder(b"keep\n")
+        if not self.film or not (self.film / "video.mkv").exists():
+            raise Infra("the recorder left no video")
+        shutil.move(self.film / "video.mkv", path)
+
+    def end_recorder(self, last_word: bytes = b"") -> None:
+        if self.recorder:
+            self.recorder.communicate(last_word)
+            self.recorder = None

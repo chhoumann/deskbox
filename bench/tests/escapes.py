@@ -8,6 +8,7 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -135,6 +136,14 @@ class Escapes(unittest.TestCase):
         self.d.until(lambda: "DevTools" not in self.box.windows(), "the window to close")
         self.box.stop_recording(self.out / "video.mkv")
         self.assertEqual([b for b in self.breaches() if "DevTools" in b], ['window "DevTools - 127.0.0.1"'])
+
+    def test_a_recording_can_end_as_soon_as_it_began(self) -> None:
+        """Before ffmpeg is ready for a signal. SIGINT is lost then, and the recorder would run for ever."""
+        self.box.record()
+        stop = threading.Thread(target=self.box.end_recorder, daemon=True)
+        stop.start()
+        stop.join(10)
+        self.assertFalse(stop.is_alive(), "the recorder runs on")
 
     def test_blender_runs_no_python(self) -> None:
         self.box.start("bench-blender")

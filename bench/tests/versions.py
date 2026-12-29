@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -56,6 +57,36 @@ class Versions(unittest.TestCase):
         self.assertEqual(set(sent), set(arm.tools))
         for tool, shown in sent.items():  # with every paragraph
             self.assertEqual(shown["description"], inspect.cleandoc(arm.cli.COMMANDS[tool].__doc__ or ""), tool)
+
+        self.records(box, out)
+
+    def records(self, box: Box, out: Path) -> None:
+        """The recording changes nothing in the desktop. Then no version can take it for an app at work, or for its own
+        recorder."""
+        def programs() -> set[str]:
+            listed = subprocess.run(["docker", "top", box.container, "-eo", "pid,args"], check=True, capture_output=True)
+            return set(listed.stdout.decode().splitlines())
+
+        box.start("thunar /home/agent")
+        box.wait("agent")
+        time.sleep(3)
+        before = programs()
+        box.record()
+        time.sleep(3)
+        self.assertEqual(programs() - before, set())
+        box.cli.record(box.id)
+        time.sleep(3)
+        box.cli.key(box.id, ["F10"])
+        if "still" in inspect.signature(box.cli.see).parameters:
+            self.assertRegex(box.cli.see(box.id, still=True)[0], "^Settled")
+        box.cli.record(box.id, save=str(out / "own.mp4"))
+        box.stop_recording(out / "video.mkv")
+        box.save(out / "final")
+        for film in ("own.mp4", "video.mkv"):
+            frames = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=nb_read_frames",
+                                     "-of", "csv=p=0", str(out / film)], check=True, capture_output=True).stdout
+            self.assertGreater(int(frames), 10, film)
+        self.assertIn("agent", (out / "final/var/bench/windows.log").read_text())
 
     def test_deskbox_020(self) -> None:
         self.check("deskbox-020")

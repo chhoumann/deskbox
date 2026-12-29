@@ -113,7 +113,7 @@ uv run --no-project bench/prove.py --tasks NAME --seeds 1-3 --out ~/bench/proof
 
 It must say `ok`: the start state fails, a scripted driver passes with nothing but mouse and keyboard, and at least three plausible wrong results fail. The drivers know deskbox 0.2.0 and click fixed places at 1280x800, so another version of a program needs a new look at them.
 
-What an agent made is not to be trusted, so a container without network or rights opens it: the graders of every task but `console`, whose state its own server writes, and the program that turns pictures into what the videos and the judge show. A task whose `verify` opens such files itself says `CONTAINED = True`. On your computer itself, `ffmpeg` reads the recording, which a program inside the desktop writes, and Python reads the logs.
+What an agent made is not to be trusted, so a container without network or rights opens it: the graders of every task but `console`, whose state its own server writes, and the program that turns pictures into what the videos and the judge show. A task whose `verify` opens such files itself says `CONTAINED = True`. On your computer itself, `ffmpeg` reads the recording, which a container beside the desktop writes, and Python reads the logs.
 
 ## Tests
 
