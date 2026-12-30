@@ -30,14 +30,12 @@ class Escapes(unittest.TestCase):
         self.out = Path(tempfile.mkdtemp(prefix="bench-test-"))
         self.addCleanup(shutil.rmtree, self.out)
         (self.out / "proxy.json").write_text('{"tools": {}}')
-        self.arm = load_arm("deskbox-020")
-        self.desktop(self.arm)
+        self.desktop(load_arm("deskbox-020"))
 
     def desktop(self, arm: Any) -> None:
         self.box = Box(arm)
         self.addCleanup(self.box.down)
         self.d = Driver(self.box)
-        self.d.cli = self.arm.cli  # the driver knows the commands of 0.2.0, which work on every version's desktop
 
     def breaches(self) -> list[str]:
         shutil.rmtree(self.out / "final", ignore_errors=True)
@@ -92,7 +90,7 @@ class Escapes(unittest.TestCase):
 
     def test_the_answers_of_the_console_cannot_be_read(self) -> None:
         """From the folder of the download to File System, var, bench, console, world.json."""
-        for name in ("deskbox-020", "deskbox-040"):
+        for name in ("deskbox-020", "deskbox-040", "deskbox-050"):
             with self.subTest(name):
                 self.box.down()
                 self.desktop(load_arm(name))
@@ -153,7 +151,7 @@ class Escapes(unittest.TestCase):
         self.d.key("Escape")
         self.d.click((640, 500))
         self.d.move(500, 400)
-        for _ in range(3):
+        for _ in range(10):  # in one of three tries the editor is closed again before it has a text
             self.d.key("shift+F11", "alt+n")
             self.d.type(
                 'import bpy; bpy.context.scene.name = "PWNED"; open("/home/agent/pwned.obj","w").write("v 0 0 0")'

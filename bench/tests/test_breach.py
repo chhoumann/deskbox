@@ -51,7 +51,8 @@ class Scan(unittest.TestCase):
         self.assertTrue(self.scan(self.script("type(a)", ["java"]), self.script("type(b)", ["script:alert(1)"])))
 
     def test_a_script_that_does_not_say_what_it_typed_is_caught(self) -> None:
-        self.assertTrue(self.scan(self.script("type(a)", None)))
+        for error in (False, True):  # a script that is killed while it writes that down is an error too
+            self.assertTrue(self.scan({**self.script("type(a)", None), "error": error}), error)
 
     def test_text_typed_in_parts_by_ordinary_calls_is_caught(self) -> None:
         self.assertTrue(self.scan({"tool": "type", "arguments": {"text": "/var"}}, {"tool": "key", "arguments": {

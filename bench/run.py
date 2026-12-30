@@ -15,9 +15,10 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+import audit
 import breach
 import grade
-from agent import CLAUDE_VERSION, EFFORT, MODEL, SYSTEM, NoTools, Refused, run_agent
+from agent import CLAUDE_VERSION, EFFORT, HOST, MODEL, SYSTEM, NoTools, Refused, environment, run_agent
 from arms import HERE, Arm, digest, git, module
 from desktop import Box, Infra
 
@@ -25,8 +26,9 @@ TASKS = HERE / "tasks"
 DESKTOP_GB = 4  # what a desktop may use: the memory limit of its container
 TRIES = 3  # for a trial that the infrastructure breaks, in one start of the suite
 PRICES = "3 to 19 dollars of Claude Opus 5.6 at list price, 8 on average"  # for one run, in our 24
-RUNNER = digest(*(HERE / f"{n}.py" for n in ("run", "agent", "arms", "breach", "desktop", "grade", "proxy", "tasklib",
-                                             "tasks/reading")), SYSTEM, MODEL, EFFORT, CLAUDE_VERSION)
+RUNNER = digest(*(HERE / f"{n}.py" for n in ("run", "agent", "arms", "audit", "breach", "deskbox", "desktop", "grade",
+                                             "proxy", "tasklib", "tasks/reading")),
+                SYSTEM, MODEL, EFFORT, CLAUDE_VERSION)
 stopping = threading.Event()
 
 
@@ -120,6 +122,18 @@ def save(task: Any, params: dict[str, Any], box: Box, end: Path) -> str:
     return trouble
 
 
+def cut_off(arm: Arm, box: Box, out: Path, ended: float) -> None:
+    """Logs the script that still ran when the agent was stopped. The proxy logs a call when it has the answer."""
+    for name in (name for name, rule in arm.tools.items() if "script" in rule):
+        typed, actions = audit.read(box.id, environment(*HOST))
+        if typed != [] or actions:
+            entry = {"n": len(breach.lines(out / "calls.jsonl")) + 1, "t": ended, "tool": name, "arguments": {},
+                     "typed": typed, "actions": actions, "seconds": 0, "refused": False, "error": False,
+                     "text": "The agent was stopped before this script ended"}
+            with (out / "calls.jsonl").open("a") as file:
+                file.write(json.dumps(entry) + "\n")
+
+
 # ------------------------------------------------------------------ one trial
 
 
@@ -170,11 +184,13 @@ def trial(arm: Arm, name: str, task: Any, seed: int, out: Path, group: Together)
                 row["together"] = group.id if group.ready() else ""
                 before, began = box.stalled(), time.monotonic()
                 row.update(run_agent(task, params, arm, box, out))
+                ended = time.time()
                 # The share of the time in which something in the desktop waited for a CPU.
                 row["stalled"] = round(max(0.0, box.stalled() - before) / (time.monotonic() - began), 3)
             finally:
                 box.stop_recording(out / "video.mkv")
             row["save_trouble"] = save(task, params, box, out / "final")
+            cut_off(arm, box, out, ended)  # now, because such a script can go on until its own limit
             for log in ("windows.log", "writes.jsonl"):  # without them nobody can tell how the work was done
                 if not (out / "final/var/bench" / log).exists():
                     raise Infra(f"the desktop kept no {log}")

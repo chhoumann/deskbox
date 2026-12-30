@@ -202,6 +202,21 @@ class AfterTheTrials(unittest.TestCase):
         self.assertIn("No highlight video", (trials[0] / "scorecard.md").read_text())
 
 
+class CutOff(unittest.TestCase):
+    def test_a_script_that_still_ran_when_the_agent_was_stopped_is_logged_with_what_it_typed(self) -> None:
+        arm = arms.Arm("x", "", {"see": {}, "run": {"script": "code"}}, [], "", {}, "")
+        for read, typed in (((["/var/bench"], 1), ["/var/bench"]), ((None, 0), None), (([], 2), []), (([], 0), "nothing")):
+            with self.subTest(read), tempfile.TemporaryDirectory(prefix="bench-test-") as folder, mock.patch.object(
+                    run.audit, "read", return_value=read):
+                out = Path(folder)
+                (out / "calls.jsonl").write_text('{"n": 1}\n')
+                run.cut_off(arm, types.SimpleNamespace(id="abc123"), out, 5.0)
+                calls = run.breach.lines(out / "calls.jsonl")[1:]
+                self.assertEqual([(c["n"], c["tool"], c["typed"]) for c in calls],
+                                 [] if typed == "nothing" else [(2, "run", typed)])
+                self.assertEqual(sum(c["actions"] for c in calls), read[1])
+
+
 class Judging(unittest.TestCase):
     def look(self, error: Exception) -> Any:
         def verify(*_: Any) -> None:

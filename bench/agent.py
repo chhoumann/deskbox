@@ -3,21 +3,18 @@
 import base64
 import functools
 import hashlib
-import io
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
-import tarfile
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
-from arms import CACHE, HERE, Arm
+from arms import CACHE, HERE, Arm, fetched
 from desktop import Box, Infra
 
 MODEL, EFFORT = "claude-opus-5-6", "high"
@@ -44,22 +41,10 @@ class NoTools(Infra):
 @functools.cache
 def claude() -> str:
     """This version of Claude Code, kept apart from the one that the host uses and updates."""
-    kept = CACHE / f"claude-{CLAUDE_VERSION}"
-    if not kept.exists():
-        package = "claude-code-linux-x64"
-        address = f"https://registry.npmjs.org/@anthropic-ai/{package}/-/{package}-{CLAUDE_VERSION}.tgz"
-        print(f"Fetching Claude Code {CLAUDE_VERSION} once", file=sys.stderr, flush=True)
-        data = urllib.request.urlopen(address).read()
-        if base64.b64encode(hashlib.sha512(data).digest()).decode() != CLAUDE_SHA512:
-            raise SystemExit(f"{address} is not the file that was expected")
-        program = tarfile.open(fileobj=io.BytesIO(data)).extractfile("package/claude")
-        assert program
-        CACHE.mkdir(parents=True, exist_ok=True)
-        fresh = kept.with_suffix(f".{os.getpid()}")
-        fresh.write_bytes(program.read())
-        fresh.chmod(0o755)
-        fresh.rename(kept)
-    return str(kept)
+    package = "claude-code-linux-x64"
+    return str(fetched(f"https://registry.npmjs.org/@anthropic-ai/{package}/-/{package}-{CLAUDE_VERSION}.tgz",
+                       "package/claude", lambda data: base64.b64encode(hashlib.sha512(data).digest()).decode() ==
+                       CLAUDE_SHA512, CACHE / f"claude-{CLAUDE_VERSION}"))
 
 
 # What Claude Code signs in with, besides the login that it keeps in its own folder. The proxy does not pass these on.
@@ -131,8 +116,7 @@ def run_agent(task: Any, params: dict[str, Any], arm: Arm, box: Box, out: Path) 
     """Returns what the agent said and used, and how it ended."""
     work = CACHE / "empty"  # one folder for all trials, because Claude Code keeps a note of each folder it was used in
     work.mkdir(parents=True, exist_ok=True)
-    command = [part.replace("{desktop}", box.id) for part in arm.command]
-    config = {"out": str(out), "desktop": box.id, "command": command, "environment": environment(*HOST),
+    config = {"out": str(out), "desktop": box.id, "command": arm.command, "environment": environment(*HOST),
               "tools": arm.tools}
     (out / "proxy.json").write_text(json.dumps(config, indent=1))
     prompt = prompt_for(task, params, arm, box)

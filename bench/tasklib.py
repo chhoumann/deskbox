@@ -19,6 +19,8 @@ A task file task_NAME.py defines
   LOOK                       optional, {"picture": path, "rubric": text} for eye.py, the judge by eye
 """
 
+import ast
+import base64
 import json
 import random
 import re
@@ -78,21 +80,47 @@ def files_under(folder: Path) -> dict[str, bytes]:
     return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
+WINDOW = r"""(\d+) ('.*'|".*") (\d+)x(\d+) at (-?\d+),(-?\d+)"""  # a window in what see prints
+
+
+class Shortcuts:
+    """What the solve() of a task calls as d.cli.NAME(d.id, ...), beside the methods of its driver."""
+
+    def __init__(self, driver: "Driver") -> None:
+        self.box = driver.box
+
+    def scroll(self, _: str, x: int, y: int, direction: str = "down", amount: int = 3) -> None:
+        self.box.command("scroll", x, y, direction=direction, amount=amount)
+
+    def see(self, _: str) -> tuple[str, bytes]:
+        return "", self.box.picture()
+
+    def cua(self, _: str, tool: str) -> dict[str, str]:
+        return {"screenshot_png_b64": base64.b64encode(self.box.picture()).decode()}
+
+
 class Driver:
     """A scripted person on a desktop of deskbox 0.2.0: sees with deskbox's see, acts with deskbox's real input. path is
     one stroke through many points, which that version has no tool for."""
 
     def __init__(self, box: Any) -> None:
-        self.cli, self.box, self.id = box.cli, box, box.id
+        self.box, self.id = box, box.id
+        self.cli = Shortcuts(self)
+
+    def see(self, window: int = 0) -> tuple[list[dict[str, Any]], list[tuple[str, int, int]]]:
+        """What deskbox says of the screen: the windows, front first, and the controls in view of the front one."""
+        said = self.box.command("see", **({"window": window} if window else {}))
+        above, _, below = said.partition("\nControls of ")
+        windows = [{"window_id": int(m[1]), "title": ast.literal_eval(m[2]), "width": int(m[3]), "height": int(m[4]),
+                    "x": int(m[5]), "y": int(m[6])}
+                   for line in above.split("\n") if (m := re.match(WINDOW, line))]
+        rows = [(m[1], int(m[2]), int(m[3])) for line in below.split("\n")
+                if (m := re.fullmatch(r"(.*)  @ (\d+) (\d+)", line))]
+        return windows, rows
 
     def rows(self, window: int = 0) -> list[tuple[str, int, int]]:
         """The controls in view of the front window."""
-        _, _, found, _ = self.cli.look(self.id, window)
-        out = []
-        for text, place in found:
-            if m := re.fullmatch(r"@ (\d+) (\d+)", place):
-                out.append((text, int(m[1]), int(m[2])))
-        return out
+        return self.see(window)[1]
 
     def find(self, pattern: str, seconds: float = 90, nth: int = 0, window: int = 0) -> tuple[int, int]:
         deadline = time.monotonic() + seconds
@@ -111,19 +139,19 @@ class Driver:
     def click(self, target: str | tuple[int, int], nth: int = 0, count: int = 1, button: str = "left",
               hold: Iterable[str] = (), seconds: float = 90) -> None:
         x, y = self.find(target, seconds, nth) if isinstance(target, str) else target
-        self.cli.click(self.id, round(x), round(y), button=button, count=count, hold=list(hold))
+        self.box.command("click", round(x), round(y), button=button, count=count, hold=list(hold))
 
     def windows(self) -> list[dict[str, Any]]:
-        return self.cli.windows_of(self.id)  # type: ignore[no-any-return]
+        return self.see()[0]
 
     def front(self, title: str, seconds: float = 90) -> int:
         """Waits for a window with this text in its title and brings it to the front."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            for w in self.windows():
+            for i, w in enumerate(self.windows()):
                 if re.search(title, w["title"]):
-                    if self.windows()[0]["window_id"] != w["window_id"]:
-                        self.cli.focus(self.id, w["window_id"])
+                    if i:
+                        self.box.command("focus", w["window_id"])
                     return int(w["window_id"])
             time.sleep(0.2)
         raise AssertionError(f"no window {title!r}: {[w['title'] for w in self.windows()]}")
@@ -139,31 +167,31 @@ class Driver:
             time.sleep(0.2)
 
     def type(self, text: str) -> None:
-        self.cli.type_(self.id, text)
+        self.box.command("type", text)
 
     def key(self, *keys: str, hold_ms: int = 0) -> None:
-        self.cli.key(self.id, list(keys), hold_ms)
+        self.box.command("key", *keys, hold_ms=hold_ms)
 
     def paste(self, text: str) -> None:
         self.box.sh("xclip -selection clipboard", stdin=text.encode())
         self.key("ctrl+v")
 
     def drag(self, a: tuple[float, float], b: tuple[float, float]) -> None:
-        self.cli.drag(self.id, round(a[0]), round(a[1]), round(b[0]), round(b[1]))
+        self.box.command("drag", *(round(n) for n in (*a, *b)))
 
     def move(self, x: float, y: float) -> None:
-        self.cli.move(self.id, round(x), round(y))
+        self.box.command("move", round(x), round(y))
 
     def drawn(self) -> None:
         """Waits until the front window shows something. A blank one is there first, and swallows clicks and keys. Its
-        picture packs to a few kB, one of a drawn app to well over 100."""
-        self.until(lambda: len(self.cli.see(self.id)[1]) > 100_000, "the window to be drawn", 180)
+        picture packs to 3 to 14 kB, one of a drawn Inkscape, GIMP or Blender to 49 and more."""
+        self.until(lambda: len(self.box.picture()) > 30_000, "the window to be drawn", 180)
         self.settle()
 
     def settle(self, seconds: float = 30) -> None:
         """Waits until the screen has stopped changing: three equal looks in a row."""
         looks: list[bytes] = []
-        self.until(lambda: looks.append(self.cli.see(self.id)[1]) or  # type: ignore[func-returns-value]
+        self.until(lambda: looks.append(self.box.picture()) or  # type: ignore[func-returns-value]
                    (len(looks) > 2 and looks[-1] == looks[-2] == looks[-3]), "the screen to settle", seconds)
 
     def path(self, points: list[tuple[float, float]], pause_ms: float = 16, button: int = 1) -> None:

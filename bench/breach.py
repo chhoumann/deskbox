@@ -165,8 +165,8 @@ def scan(out: Path) -> list[str]:
         if source := rules.get(call["tool"], {}).get("script"):
             # Its source is not scanned: regex.exec( is harmless there, and a path can be built from parts.
             arguments = {k: v for k, v in arguments.items() if k != source}
-            if call["typed"] is None and not call["error"]:
-                found.append(f"{where}: the server did not report what the script typed (_meta.typed)")
+            if call["typed"] is None:
+                found.append(f"{where}: the desktop did not say what the script typed")
             stream += "".join(call["typed"] or [])
             texts = json.dumps([arguments, call["typed"]], ensure_ascii=False)
         else:

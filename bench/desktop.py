@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import audit
+import deskbox
 from arms import Arm
 
 
@@ -24,14 +26,26 @@ def quote(text: str) -> str:
 
 class Box:
     def __init__(self, arm: Arm) -> None:
-        self.cli, self.image = arm.cli, arm.image
+        self.program, self.image = arm.program, arm.image
         self.recorder: subprocess.Popen[bytes] | None = None
         self.film: Path | None = None  # the folder in which the recorder works
+        self.server = deskbox.Server([*arm.program, "mcp"])  # holds the desktop: up of the shell would not
         try:
-            self.id = self.cli.up(image=arm.image)
-        except self.cli.Problem as problem:
+            self.id = self.server.call("up", image=arm.image)
+        except deskbox.Problem as problem:
+            self.server.close()
             raise Infra(f"the desktop did not start: {problem}") from None
         self.container = f"deskbox-{self.id}"
+        if arm.hands:
+            try:
+                hands = audit.HANDS
+                if self.sh(f"grep -q '^class Hands' {hands}", check=False).returncode:
+                    raise Infra(f"{hands} of this image is not there or has no class Hands, to which audit.py adds")
+                self.sh(f"cat >>{hands} && python3 -m compileall -q {hands.parent}",
+                        stdin=f"{audit.AUDIT}Hands = Audited\n".encode(), root=True)
+            except Infra:
+                self.down()
+                raise
 
     def sh(self, script: str, stdin: bytes = b"", check: bool = True, root: bool = False
            ) -> subprocess.CompletedProcess[bytes]:
@@ -53,6 +67,19 @@ class Box:
         """Starts an app that keeps running."""
         log = "/tmp/root.log" if root else "/tmp/apps.log"
         self.sh(f"(setsid sh -c {quote('exec ' + command)} >>{log} 2>&1 </dev/null &)", root=root)
+
+    def command(self, name: str, *words: object, **options: object) -> str:
+        """One command of deskbox for this desktop, as somebody at a shell gives it."""
+        given = []
+        for option, value in options.items():
+            for item in value if isinstance(value, list) else [value]:
+                given += [f"--{option.replace('_', '-')}", *([] if item is True else [str(item)])]
+        return deskbox.run(self.program, name, *given, self.id, *(["--", *map(str, words)] if words else []))
+
+    def picture(self) -> bytes:
+        """The screen alone, as a PNG file. deskbox reads the controls with every picture, which takes much longer."""
+        return self.sh("ffmpeg -v error -f x11grab -draw_mouse 0 -video_size 1280x800 -i $DISPLAY -frames:v 1 "
+                       "-c:v png -f image2pipe -").stdout
 
     def stalled(self) -> float:
         """Seconds in which something in this desktop waited for a CPU, since it started."""
@@ -92,8 +119,7 @@ class Box:
 
     def down(self) -> None:
         subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
-        if child := self.cli.mcp_owned.pop(self.id, None):
-            child.wait()
+        self.server.close()
         self.end_recorder()
         if self.film:
             shutil.rmtree(self.film)
@@ -115,12 +141,13 @@ read -r keep; : >stop; wait $titles; kill $film 2>/dev/null; wait $film; [ "$kee
         # From here on writelog.c writes down who writes files. What setup() did is not in it.
         self.sh("umask 0; : >/var/bench/writes.jsonl; : >/var/bench/started")
         self.film = Path(tempfile.mkdtemp(prefix="bench-film-"))
-        # Like the desktop, it ends when this process ends, however it does.
+        # Like the desktop, it ends when this process ends, however it does. Ctrl+C in a terminal must not get to it, or
+        # it leaves its files.
         self.recorder = subprocess.Popen(
             ["docker", "run", "--rm", "-i", "--network", f"container:{self.container}", "--cap-drop", "ALL",
              "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
              "-v", f"{self.film}:/film", "--entrypoint", "sh", self.image, "-c", self.RECORDER],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         assert self.recorder.stdout
         if not (began := self.recorder.stdout.readline()):
             raise Infra("the recorder did not start")

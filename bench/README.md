@@ -22,6 +22,7 @@ You need
 - Linux on x86_64 with Docker 25 or newer and its `buildx`, and a clone of this repository with its history
 - 4 GB of free memory for each open desktop, two by default, and 20 GB of disk
 - `ffmpeg`, and Python 3.12 or newer with NumPy and Pillow. With [uv](https://docs.astral.sh/uv/), `uv run --no-project` brings Python and both packages, and leaves nothing in the clone. Without it, install them (`apt install python3-numpy python3-pil`) and write `python3` in its place
+- [Go](https://go.dev/dl), only for a version that the suite builds from source, such as `checkout`
 - a sign-in for Claude Code: its own login on this computer, or `ANTHROPIC_API_KEY`
 
 A small try, one version and one task. It took us about 25 minutes, and used 3.40 dollars of Claude Opus 5.6 at list price:
@@ -42,7 +43,7 @@ The suite first checks that this computer has what it needs, and says what is mi
 
 **Stop it with Ctrl+C whenever you like. The same command goes on where it stopped.** A run that was not finished starts again, and a finished one is not repeated. That holds as long as nothing changes that a result depends on: the version of deskbox, the task and its grader, the runner in this folder, the model and its effort. After an update of `bench`, use a new folder or expect new runs. When the API refuses work because of a usage limit, the suite starts nothing new, writes the scorecard of what is there, and stops by itself.
 
-**To test the code you have checked out,** use the arm `checkout`: `--arms deskbox-040,checkout`. When you change deskbox, its runs start anew, and the others stay.
+**To test the code you have checked out,** use the arm `checkout`: `--arms deskbox-050,checkout`. When you change deskbox, its runs start anew, and the others stay.
 
 The agent gets no instructions, skills, memory or personal settings of your Claude Code, and no tools but those of its desktop. Settings that an administrator manages for the whole computer do apply. Your sign-in stays with Claude Code. It does not reach the desktop, the recordings or the results.
 
@@ -91,14 +92,14 @@ A run is one draw. With two seeds for each task, no single task says anything ab
 
 ## Add a version
 
-An arm is a JSON file, in [`arms`](arms) or anywhere. This one is deskbox at any commit of your clone, with the tools and the prompt of 0.4.0:
+The suite has 0.2.0, 0.4.0, 0.5.0 and the checkout. It uses each as you would: it clicks, types and reads the screen with commands of the shell, and gives the agent the MCP server. So a new version needs only an arm, a JSON file in [`arms`](arms) or anywhere. This one is deskbox at any commit of your clone, with the tools and the prompt of 0.5.0:
 
 ```json
-{"name": "my-idea", "extends": "deskbox-040", "deskbox": {"git": "my-branch"}}
+{"name": "my-idea", "extends": "deskbox-050", "deskbox": {"git": "my-branch"}}
 ```
 
-- `deskbox` is `{"git": COMMIT}`, or `{"path": FOLDER}` for a folder as it is now. Its image is built when needed.
-- `tools` is an allow-list. `hide` removes arguments, and `"actions": 0` marks a tool that only looks. `"script": "code"` marks a tool that runs a script: [`script-server.py`](arms/script-server.py) then reports what the script typed.
+- `deskbox` is `{"git": COMMIT}`, or `{"path": FOLDER}` for a folder as it is now. The program and its image are built from there. A release is `{"release": ADDRESS, "sha256": CHECKSUM, "image": IMAGE}`, with a file of the release page and the published image.
+- `tools` is an allow-list. `hide` removes arguments, and `"actions": 0` marks a tool that only looks. `"script": "code"` marks a tool that runs a script: [`audit.py`](audit.py) then writes down what the script typed.
 - `about` tells the agent how to use the tools. Say nothing there about tasks or programs. The rest of the prompt is the same for all.
 
 Another model is `MODEL` and `EFFORT` in [`agent.py`](agent.py). A new one may need a newer `CLAUDE_VERSION` there.
@@ -111,7 +112,7 @@ Put `task_NAME.py` into [`tasks`](tasks). [`tasklib.py`](tasklib.py) lists what 
 uv run --no-project bench/prove.py --tasks NAME --seeds 1-3 --out ~/bench/proof
 ```
 
-It must say `ok`: the start state fails, a scripted driver passes with nothing but mouse and keyboard, and at least three plausible wrong results fail. The drivers know deskbox 0.2.0 and click fixed places at 1280x800, so another version of a program needs a new look at them.
+It must say `ok`: the start state fails, a scripted driver passes with nothing but mouse and keyboard, and at least three plausible wrong results fail. `--arm` tries it with another version of deskbox. The drivers click fixed places at 1280x800, so another version of a program needs a new look at them.
 
 What an agent made is not to be trusted, so a container without network or rights opens it: the graders of every task but `console`, whose state its own server writes, and the program that turns pictures into what the videos and the judge show. A task whose `verify` opens such files itself says `CONTAINED = True`. On your computer itself, `ffmpeg` reads the recording, which a container beside the desktop writes, and Python reads the logs.
 
@@ -129,6 +130,7 @@ None of them asks a model.
 
 ## Known limits
 
+- `deskbox-020` and `deskbox-050` use the published image of deskbox, and `deskbox-040` and `checkout` one built on this computer. The versions of the packages are fixed, so both have the same, but it is not the same build.
 - `office`: a typed amount beside a reference that counts zero times is looked for in Summary only.
 - `blender`: a base colour that comes from a node is not recognised. A square lantern passes for a round one. An extra object may hide anything but the boat, and fog can hide the sky.
 - `inkscape`: a moon made with a clip or a mask in place of a boolean operation fails. The text rules it out, because a helper shape stays in the file.

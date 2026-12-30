@@ -26,7 +26,7 @@ import report  # noqa: E402
 import run  # noqa: E402
 import video  # noqa: E402
 from agent import claude, claude_env  # noqa: E402
-from arms import BASE_COMMIT, REPO, definition, load_arms  # noqa: E402
+from arms import BASE_COMMIT, REPO, definition, load_arms, sources  # noqa: E402
 
 
 def missing(arms: str) -> list[str]:
@@ -46,15 +46,23 @@ def missing(arms: str) -> list[str]:
             lacks.append("Docker does not answer. Is it running, and may this user call it?")
         elif fails("docker", "buildx", "version"):
             lacks.append("Docker's buildx is not installed. It builds the images.")
-    commits = {"deskbox 0.2.0": BASE_COMMIT}
+    versions = {"deskbox 0.2.0": {"git": BASE_COMMIT}}
     for name in arms.split(","):
         try:
-            commits[name] = definition(name)["deskbox"].get("git", BASE_COMMIT)
+            versions[name] = definition(name)["deskbox"]
         except (OSError, ValueError, KeyError) as error:
             lacks.append(f"There is no version {name}: {error}")
-    if "git" not in gone:
-        lacks += [f"The commit of {name} is not in this clone. A shallow clone lacks it: git fetch --unshallow --tags"
-                  for name, commit in commits.items() if fails("git", "cat-file", "-e", f"{commit}^{{commit}}")]
+    for name, source in versions.items() if "git" not in gone else []:
+        if set(source) not in ({"git"}, {"path"}, {"release", "sha256", "image"}):
+            lacks.append(f"deskbox of {name} has {', '.join(source)}. "
+                         "It takes git, or path, or release, sha256 and image.")
+        elif "path" in source and not (REPO / source["path"]).is_dir():
+            lacks.append(f"The folder of {name} does not exist: {REPO / source['path']}")
+        elif "git" in source and fails("git", "cat-file", "-e", f"{source['git']}^{{commit}}"):
+            lacks.append(f"The commit of {name} is not in this clone. A shallow clone lacks it: "
+                         "git fetch --unshallow --tags")
+        elif "release" not in source and "go.mod" in sources(source) and not shutil.which("go"):
+            lacks.append(f"The program go is not installed. It builds {name}.")
     # Without the user's settings, like the runs: a key or a key helper in them signs no run in.
     signed_in = [claude(), "--setting-sources", "", "auth", "status"]
     if not lacks and subprocess.run(signed_in, env=claude_env(), capture_output=True).returncode:

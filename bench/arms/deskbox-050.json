@@ -1,0 +1,9 @@
+{
+ "name": "deskbox-050",
+ "extends": "deskbox-040",
+ "deskbox": {
+  "release": "https://github.com/chhoumann/deskbox/releases/download/v0.5.0/deskbox-Linux-x86_64.tar.gz",
+  "sha256": "0d3aabbbe4bd9eaacc857b4a59bb06e6e6c442bf07bcb39b1028b86d85e13df9",
+  "image": "ghcr.io/chhoumann/deskbox@sha256:334f44d2689874ba79a8e2e9d778d5fdf22f0b097f5c6e933c232208faccdcf3"
+ }
+}

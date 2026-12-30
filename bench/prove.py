@@ -44,9 +44,8 @@ def prove(name: str, task: Any, seed: int, arm: Any, folder: Path) -> dict[str, 
             task.solve(params, Driver(box))
         except Exception:
             trouble = traceback.format_exc()
-            text, png = box.cli.see(box.id)
-            (folder / "stuck.png").write_bytes(png)
-            (folder / "stuck.txt").write_text(text)
+            (folder / "stuck.png").write_bytes(box.picture())
+            (folder / "stuck.txt").write_text(box.command("see"))
         seconds = time.monotonic() - began
         box.stop_recording(folder / "video.mkv")
         run.save(task, params, box, folder / "solved")
@@ -87,12 +86,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tasks", default="all", help="such as office,gimp")
     parser.add_argument("--seeds", default="1", help="such as 1-3 or 1,5")
+    parser.add_argument("--arm", default="deskbox-020", help="the version of deskbox that the driver uses")
     parser.add_argument("--desktops", type=int, default=1, help="how many may be open at once")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     out = args.out.expanduser().resolve()
     run.end_at_a_signal()
-    tasks, arm, bad = run.load_tasks(args.tasks), load_arm("deskbox-020"), 0
+    tasks, arm, bad = run.load_tasks(args.tasks), load_arm(args.arm), 0
     jobs = [(name, seed) for name in tasks for seed in run.seeds_of(args.seeds)]
     with concurrent.futures.ThreadPoolExecutor(args.desktops) as pool:
         for row in pool.map(lambda job: prove(job[0], tasks[job[0]], job[1], arm, out / job[0] / f"s{job[1]}"), jobs):
