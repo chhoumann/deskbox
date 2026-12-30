@@ -145,7 +145,7 @@ deskbox type "$id" "some text"
 deskbox down "$id"</code></pre>
         </div>
           <p>Run <code>deskbox up</code> once in a shell first. It downloads the image, about 330 MB, which can take longer than your client lets a tool call run.</p>
-          <p>You need Linux on x86_64 or arm64, Docker 25 or newer and 1.5&nbsp;GB of disk.</p>
+          <p>You need Docker 25 or newer and 1.5&nbsp;GB of disk, on Linux (x86_64 or arm64) or on a Mac with Apple Silicon and OrbStack.</p>
         </div>
         <div class="commands">
           <h3>16 commands, and the same 16 MCP tools</h3>
@@ -259,7 +259,7 @@ deskbox down "$id"</code></pre>
           </div>
           <div>
             <h3>What it cannot do</h3>
-            <p>There is no Wayland, no GPU and no sound. macOS and Windows are not supported. For ordinary web pages, a browser automation tool such as Playwright is the better choice.</p>
+            <p>There is no Wayland, no GPU and no sound. Windows is not supported, and on macOS only Apple Silicon with OrbStack is tried. For ordinary web pages, a browser automation tool such as Playwright is the better choice.</p>
           </div>
         </div>
       </section>
