@@ -1,7 +1,7 @@
 ---
 name: deskbox
 description: Drive Linux desktop GUI apps (Electron, GTK, Qt, OpenGL), native file dialogs, or WebGL canvases with real mouse and keyboard input in a private X11 Docker container using the deskbox CLI or MCP server. Use when testing or automating desktop GUI apps; not for ordinary web pages (use a browser automation tool instead).
-compatibility: Requires Docker (at least 4 CPUs) and the deskbox CLI on x86_64 or arm64 Linux.
+compatibility: Requires Docker (at least 4 CPUs) and the deskbox CLI on x86_64 or arm64 Linux, or on macOS (Apple Silicon with OrbStack).
 ---
 
 # Deskbox
@@ -50,7 +50,7 @@ The first line of `see --still` starts with `Settled`, `Unchanged`, `Busy`, or `
 - **Trust the screenshot over the control list for state.** Some switches and boxes report the wrong state or none, and Electron and Chromium do not report the values of dropdowns, nor of editors with a block for each line, whose lines are listed below them.
 - **Click by pixel when there are no controls.** Canvas and game surfaces and Electron's native file dialogs expose no controls; full-screen pixels are the coordinates for `click`.
 - **Never browse untrusted sites with `--network` and a `:rw` mount.** Network is off by default; `--network` uses Docker's default bridge (internet, other networked desktops, and bridge-reachable host services). Electron runs with its sandbox disabled (`ELECTRON_DISABLE_SANDBOX=1`) and Chromium needs `--no-sandbox`, so the container is the only boundary.
-- **Mount only the folder the app needs.** `up` refuses your home directory and its parents, `/tmp` itself, sockets, anything under `/proc`, `/sys`, `/dev`, or `/run`, and system folders the desktop needs itself (`/bin`, `/etc`, `/lib`, `/lib64`, `/opt`, `/sbin`, `/usr`, though not paths inside them). Sensitive paths like `~/.ssh` or `/var` are still accepted, and any Unix socket inside a mounted directory can be used from inside even without `--network`.
+- **Mount only the folder the app needs.** `up` refuses your home directory and its parents, `/tmp` itself, sockets, anything under `/proc`, `/sys`, `/dev`, or `/run`, macOS system folders, and system folders the desktop needs itself (`/bin`, `/etc`, `/lib`, `/lib64`, `/opt`, `/sbin`, `/usr`, though not paths inside them). Sensitive paths like `~/.ssh` or, on Linux, `/var` are still accepted, and any Unix socket inside a mounted directory can be used from inside even without `--network`.
 
 ## Scripts
 
@@ -116,4 +116,4 @@ Use `FROM deskbox:<version>` if you built the base image locally.
 ## Limits
 
 - **Lifetime:** A CLI desktop ends 30 minutes after its last `deskbox` command. A running `exec` or a connected viewer keeps it alive; a recording does not. Everything inside is lost on exit, so save what you need first.
-- **Environment:** X11 only (Wayland-only apps will not run), one 1280x800 screen, software rendering, no GPU, no sound, x86_64 or arm64 Linux hosts only, 4 GB RAM and 4 CPUs per desktop.
+- **Environment:** X11 only (Wayland-only apps will not run), one 1280x800 screen, software rendering, no GPU, no sound, 4 GB RAM and 4 CPUs per desktop. Runs on x86_64 or arm64 Linux, or on macOS (Apple Silicon with OrbStack; Docker Desktop, Colima, and Intel Macs are not tried). On macOS the desktop is Linux too, so apps must be arm64 Linux builds.
