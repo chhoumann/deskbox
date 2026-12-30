@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -65,15 +66,28 @@ func explained(err error) error {
 
 // docker runs a docker command and returns what it prints.
 func docker(ctx context.Context, args ...string) (string, error) {
+	return output(exec.CommandContext(ctx, "docker", args...))
+}
+
+// starting is the docker command that starts a desktop. It creates the container first and then starts it, and one that
+// was only created stays forever, although it has --rm. Ctrl+C reaches all processes of the terminal, so this one has a
+// session of its own and always gets to the start. From then on the desktop ends as any other whose owner is gone.
+func starting(run []string) *exec.Cmd {
+	command := exec.Command("docker", run...)
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return command
+}
+
+// output runs a docker command and returns what it prints.
+func output(command *exec.Cmd) (string, error) {
 	var stdout, stderr bytes.Buffer
-	command := exec.CommandContext(ctx, "docker", args...)
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
 	if _, failed := errors.AsType[*exec.ExitError](err); failed {
 		if said := strings.TrimSpace(stderr.String() + stdout.String()); said != "" {
 			return "", errors.New(said)
 		}
-		return "", fmt.Errorf("docker %s failed", args[0])
+		return "", fmt.Errorf("docker %s failed", command.Args[1])
 	}
 	return stdout.String(), explained(err)
 }
@@ -203,7 +217,7 @@ func (c *client) mine() []string {
 // hold starts a desktop that ends with this process.
 func (c *client) hold(id string, run []string) (*heldDesktop, error) {
 	desktop := &heldDesktop{id: id, ended: make(chan struct{})}
-	command := exec.Command("docker", run...)
+	command := starting(run)
 	command.Stderr = &desktop.stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -271,7 +285,7 @@ func (c *client) up(ctx context.Context, given arguments) (answer, error) {
 				return false, nil
 			}
 		}
-	} else if _, err := docker(ctx, append(run, "-d", image, "lease", strconv.Itoa(leaseSeconds))...); err != nil {
+	} else if _, err := output(starting(append(run, "-d", image, "lease", strconv.Itoa(leaseSeconds)))); err != nil {
 		return answer{}, notStarted(ctx, err.Error())
 	}
 

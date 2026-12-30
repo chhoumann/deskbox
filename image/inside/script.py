@@ -29,6 +29,9 @@ METHODS = {*"""append extend insert pop remove sort reverse index count copy cle
     isdigit find""".split(), *(name for name in dir(math) if not name.startswith("_"))}
 BUILTINS = {f.__name__: f for f in (abs, all, any, bool, dict, divmod, enumerate, filter, float, int, len, list, map,
                                     max, min, range, reversed, round, set, sorted, str, sum, tuple, zip)}
+OWN = {*dir(Hands), *BUILTINS, "print", "math"}  # the names that every script has
+HELPERS = Path("/tmp/deskbox-helpers")  # a file for each function that scripts defined
+MISSING = " is not available in scripts."
 
 
 class Timeout(Exception):
@@ -43,6 +46,17 @@ def looks_at_type(node: ast.AST) -> bool:
         for call in ast.iter_child_nodes(node))
 
 
+def unknown(code: str) -> set[str]:
+    """The names in a script that get a value nowhere in it, and that no script has from the start or from earlier."""
+    tables = [symtable.symtable(code, "script", "exec")]
+    for table in tables:  # grows
+        tables += table.get_children()
+    symbols = [symbol for table in tables for symbol in table.get_symbols()]
+    given = {symbol.get_name() for symbol in symbols
+             if symbol.is_assigned() or symbol.is_parameter() or symbol.is_imported()}
+    return {symbol.get_name() for symbol in symbols} - given - OWN - {file.stem for file in HELPERS.glob("*.py")}
+
+
 def parsed(code: str) -> ast.Module:
     """Refuses everything that could reach outside the functions a script gets. Without attributes other than METHODS,
     and without imports, no value leads to a file, a process or the network."""
@@ -53,24 +67,33 @@ def parsed(code: str) -> ast.Module:
         raise Problem(f"Line {error.lineno}: {error.msg}. Nothing was sent.") from None
     except (ValueError, RecursionError, MemoryError) as error:  # a null character, or nested too deeply
         raise Problem(f"The script cannot be read: {error}. Nothing was sent.") from None
+    found = list[tuple[int, str]]()  # the line of each problem, and what it is
+    parts = set[ast.AST]()  # of syntax that is refused already, such as the names in an import
     for node in ast.walk(tree):
-        if looks_at_type(node):
-            raise Problem(f"Line {getattr(node, 'lineno', '?')}: {TYPES}. To see what a value is, print it. "
-                          "Nothing was sent.")
         what = ""
-        if not isinstance(node, SYNTAX):
-            what = type(node).__name__.lower()
+        if looks_at_type(node):
+            what = f"{TYPES}. To see what a value is, print it."
+        elif not isinstance(node, SYNTAX):
+            if node not in parts:
+                what = type(node).__name__.lower() + MISSING
+            parts.update(part for part in ast.iter_child_nodes(node) if not isinstance(part, (ast.stmt, ast.expr)))
         elif isinstance(node, ast.Attribute) and node.attr not in METHODS:
-            what = f".{node.attr}"
+            what = f".{node.attr}{MISSING}"
         elif (name := next((getattr(node, f) for f in ("id", "name", "arg") if hasattr(node, f)), "") or ""
               ).startswith("__"):
-            what = name
+            what = name + MISSING
         if what:
-            raise Problem(f"Line {getattr(node, 'lineno', '?')}: {what} is not available in scripts. Nothing was sent.")
+            found.append((getattr(node, "lineno", 0), what))
+    if found:
+        # A name that does not exist is no reason to refuse a script, because the script may never come to it.
+        missing = unknown(code)
+        found += [(node.lineno, node.id + MISSING) for node in ast.walk(tree)
+                  if isinstance(node, ast.Name) and node.id in missing]
+        lines = dict[str, int]()  # the first of each problem
+        for line, what in sorted(found, key=lambda problem: problem[0]):
+            lines.setdefault(what, line)
+        raise Problem("\n".join(f"Line {line}: {what}" for what, line in lines.items()) + " Nothing was sent.")
     return tree
-
-
-HELPERS = Path("/tmp/deskbox-helpers")  # a file for each function that scripts defined
 
 
 # What changes a list, dict or set in place.
@@ -127,7 +150,7 @@ def keep(tree: ast.Module) -> list[str]:
         for argument in (node for node in ast.walk(function.args) if isinstance(node, ast.arg)):
             argument.annotation = None
         file, why = HELPERS / f"{name}.py", ""
-        if name in (*dir(Hands), *BUILTINS, "print", "math"):
+        if name in OWN:
             why = "scripts already have a function of that name"
         elif function.decorator_list:
             why = "it has a decorator"

@@ -309,6 +309,10 @@ func TestATextOfUnpairedSurrogatesReachesTheDesktopAsItIs(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("BE_DESKBOX") != "" {
+		main()
+		return
+	}
 	_ = os.Unsetenv("DESKBOX_VIEW_ADDRESS")
 	os.Exit(m.Run())
 }

@@ -136,8 +136,11 @@ when the same steps repeat many times. Otherwise use the other tools. Returns wh
 screenshot of what changed.
 Functions that you define stay for later scripts in this desktop, with the constants they use, so define each helper
 once.
-An error names the line, so you can go on from there. No imports, try or classes; math is there. A point is
-(x, y) in pixels of the whole screen, or one of the things found. Colors "#rrggbb", regions (x, y, width, height).
+An error names the line, so you can go on from there. No imports, try or classes; math is there. The only
+built-ins are print, abs, all, any, bool, dict, divmod, enumerate, filter, float, int, len, list, map, max, min,
+range, reversed, round, set, sorted, str, sum, tuple and zip.
+A point is (x, y) in pixels of the whole screen, or one of the things found. Colors "#rrggbb", regions
+(x, y, width, height).
 controls(text="") -> [{"text", "x", "y"}], the controls in view that contain text. Reads the whole window, which
 can take seconds on a busy computer: then give the script more seconds
 wait_for(text, seconds=10) -> the control or window with this text
@@ -145,7 +148,7 @@ still(quiet=0.8, seconds=10) waits until the screen has reacted to the last inpu
 guessed sleep of a second or more. After a menu, a dialog or typed text, and if a load can pause, wait_for the
 result instead. -> {"state", "text"}: settled, unchanged, busy (an app still computes) or timeout
 blobs(color, region=screen, tolerance=16) -> [{"x", "y", "w", "h", "pixels"}], areas by size, x, y the center
-pixel(point) -> color; grab(region) -> pixels, to compare
+pixel(point) -> color; grab(region) -> bytes to compare, for each pixel blue, green, red and 0
 click(point, button="left", count=1); move(point); scroll(point, steps), down > 0
 drag([point, ...], seconds=0.5) in one stroke; key("ctrl+a", "Return"); key_down(k); key_up(k)
 type(text), which is refused while a key such as shift is held down

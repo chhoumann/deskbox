@@ -7,10 +7,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // standIn puts a shell script in the place of docker. It returns a folder of its own, which the script has as $HERE.
@@ -138,6 +141,72 @@ func TestTooFewProcessorsAreExplained(t *testing.T) {
 			!strings.Contains(err.Error(), "colima start --cpu 4") {
 			t.Errorf("mcp %v: %v", mcp, err)
 		}
+	}
+}
+
+// A desktop that waits between its creation and its start. With -d the client then goes, and otherwise it stays until
+// its stdin is closed.
+const slowStartStandIn = `
+case "$1 $2" in
+"images "*) echo id ;;
+"image inspect") echo '{"deskbox.version":"'$VERSION'"}' ;;
+"run --rm")
+	echo created >"$HERE/state"
+	until [ -e "$HERE/go" ]; do sleep 0.01; done
+	echo running >"$HERE/state"
+	case " $* " in *" -d "*) exit ;; esac
+	cat >/dev/null
+	echo removed >"$HERE/state" ;;
+"exec deskbox-"*) exit 1 ;;
+esac`
+
+func TestCtrlCBetweenCreationAndStartLeavesNoDeadContainer(t *testing.T) {
+	for _, test := range []struct{ command, request, want string }{
+		{"up", "", "running\n"}, // until its lease is over
+		{"mcp", `{"id": 1, "method": "tools/call", "params": {"name": "up"}}` + "\n", "removed\n"},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			folder := standIn(t, slowStartStandIn)
+			t.Setenv("VERSION", version)
+			t.Setenv("BE_DESKBOX", "yes")
+			state := filepath.Join(folder, "state")
+			becomes := func(want string) bool {
+				for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+					if contents(t, state) == want {
+						return true
+					}
+				}
+				return false
+			}
+			deskbox := exec.Command(os.Args[0], test.command)
+			deskbox.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as a shell starts it
+			stdin, err := deskbox.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := deskbox.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(stdin, test.request); err != nil {
+				t.Fatal(err)
+			}
+			created := becomes("created\n")
+			if err := syscall.Kill(-deskbox.Process.Pid, syscall.SIGINT); err != nil { // as Ctrl+C does
+				t.Fatal(err)
+			}
+			if err := deskbox.Wait(); err == nil || err.Error() != "signal: interrupt" {
+				t.Errorf("after Ctrl+C deskbox ended with: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(folder, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !created {
+				t.Fatal("no container was created")
+			}
+			if !becomes(test.want) {
+				t.Errorf("Ctrl+C between creation and start left the container %q, want %q", contents(t, state), test.want)
+			}
+		})
 	}
 }
 
