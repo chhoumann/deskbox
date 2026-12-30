@@ -1076,6 +1076,13 @@ class Exec(unittest.TestCase):
         self.assertEqual(self.exec("sh", "-c", "echo a; exec >&- 2>&-; sleep 0.5; exit 3"),
                          "deskbox: a\n(exit code 3)")
 
+    def test_what_a_command_says_through_a_program_that_ends_after_it(self):
+        for _ in range(10):  # tee is sometimes fast enough
+            self.assertEqual(self.exec("bash", "-c", "exec > >(tee /tmp/log) 2>&1; echo one; echo last"), "one\nlast")
+        # sort says all of its 2 MB only when the command has ended.
+        self.assertEqual(self.exec("bash", "-c", "seq 300000 -1 1 > >(sort -n)"),
+                         "\n".join(map(str, range(1, 300001))))
+
     def test_a_command_that_ends_its_own_process_group_keeps_its_output(self):
         text = self.exec("bash", "-c", "trap 'trap - TERM; kill 0' EXIT; sleep 99 & echo said")
         self.assertRegex(text, r"^(deskbox: )?said(\n\(exit code 143\))?$")
