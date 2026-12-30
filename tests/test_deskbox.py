@@ -976,7 +976,9 @@ class Boundary(unittest.TestCase):
         child = self.start("key", keys=["a"], hold_ms=9000)
         worker = ""
         while not worker:
-            worker = run("exec", self.desktop, "sh", "-c", "pgrep -P $(pgrep -xo inside) || true")
+            # Not with `deskbox exec`, which runs in an `inside` of its own.
+            worker = docker("exec", f"deskbox-{self.desktop}", "sh", "-c",
+                            "pgrep -P $(pgrep -xo inside) || true").strip()
         run("exec", self.desktop, "touch", f"/dev/shm/before-input-{worker}")
         child.stdin.close()
         self.assertNotEqual(child.wait(), 0)
