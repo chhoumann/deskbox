@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 )
 
@@ -35,38 +38,45 @@ var shellOnly = []command{
 // usageError is about how a command was written.
 type usageError struct{ error }
 
+// show prints what a command says.
+func show(text string) error {
+	if _, err := fmt.Fprintln(os.Stdout, text); err != nil {
+		return fmt.Errorf("could not write the output: %w", err)
+	}
+	return nil
+}
+
 // run carries out what the command line says, which comes without the name of the program.
 func run(args []string) error {
 	if len(args) == 0 {
-		return usageError{problem("Name a command. See: deskbox --help")}
+		return usageError{fmt.Errorf("Name a command. See: deskbox --help")}
 	}
 	name, args := args[0], args[1:]
 	switch {
 	case name == "-h" || name == "--help":
-		fmt.Print(help())
-		return nil
+		return show(help())
 	case name == "--version":
-		fmt.Println(version)
-		return nil
+		return show(version)
 	case name == "bridge" && len(args) == 3: // started by view
 		return bridge(args[0], args[1], args[2])
 	}
 	all := slices.Concat(commands, shellOnly)
 	i := slices.IndexFunc(all, func(c command) bool { return c.name == name })
 	if i < 0 {
-		return usageError{problem("No command '%s'. See: deskbox --help", name)}
+		return usageError{fmt.Errorf("No command '%s'. See: deskbox --help", name)}
 	}
 	what := all[i]
 	given, err := what.parse(args)
 	if err != nil {
-		return usageError{problem("%w. See: deskbox %s --help", err, name)}
+		return usageError{fmt.Errorf("%w. See: deskbox %s --help", err, name)}
 	}
 	switch {
 	case given == nil:
-		fmt.Print(what.help())
-		return nil
+		return show(what.help())
 	case name == "mcp":
-		return serveMCP(os.Stdin, os.Stdout)
+		// A client may close our stderr. A message there would then end this process, and with it all its desktops.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+		return newServer(os.Stdout).serve(os.Stdin)
 	case name == "build":
 		return build()
 	}
@@ -75,10 +85,9 @@ func run(args []string) error {
 		return err
 	}
 	if said.Failed {
-		return problem("%s", said.Text)
+		return errors.New(said.Text)
 	}
-	fmt.Println(said.Text)
-	return nil
+	return show(said.Text)
 }
 
 // option is how the shell writes the name of an argument that can be left out.
@@ -118,18 +127,18 @@ func (c command) parse(args []string) (arguments, error) {
 		})
 		switch {
 		case i < 0 && isOption(word):
-			return nil, problem("No option %s", name)
+			return nil, fmt.Errorf("No option %s", name)
 		case i < 0:
 			words = append(words, word)
 			continue
 		case c.parameters[i].kind.Type == "boolean":
 			if inline {
-				return nil, problem("%s takes no value", name)
+				return nil, fmt.Errorf("%s takes no value", name)
 			}
 			given[c.parameters[i].name] = json.RawMessage("true")
 			continue
 		case !inline && (len(args) == 0 || args[0] == "--" || isOption(args[0])):
-			return nil, problem("%s needs a value. If that starts with a dash, write %s=VALUE", name, name)
+			return nil, fmt.Errorf("%s needs a value. If that starts with a dash, write %s=VALUE", name, name)
 		case !inline:
 			value, args = args[0], args[1:]
 		}
@@ -156,7 +165,7 @@ func (c command) parse(args []string) (arguments, error) {
 			}
 		}
 		if len(words) < count {
-			return nil, problem("Missing %s", parameter.label())
+			return nil, fmt.Errorf("Missing %s", parameter.label())
 		}
 		read, err := parameter.read(words[:count])
 		if err != nil {
@@ -165,7 +174,7 @@ func (c command) parse(args []string) (arguments, error) {
 		given[parameter.name], words = read, words[count:]
 	}
 	if len(words) > 0 {
-		return nil, problem("Unexpected argument %s", words[0])
+		return nil, fmt.Errorf("Unexpected argument %s", words[0])
 	}
 	return given, nil
 }
@@ -175,13 +184,13 @@ func (p parameter) read(words []string) (json.RawMessage, error) {
 	var value any = words
 	switch {
 	case slices.ContainsFunc(words, func(word string) bool { return !utf8.ValidString(word) }):
-		return nil, problem("%s is not UTF-8 text", p.label())
+		return nil, fmt.Errorf("%s is not UTF-8 text", p.label())
 	case p.kind.Type == "integer" || p.kind.Type == "array" && p.kind.Items.Type != "string":
 		numbers := []int{}
 		for _, word := range words {
 			n, err := strconv.Atoi(word)
 			if err != nil {
-				return nil, problem("%s must be a whole number, not '%s'", p.label(), word)
+				return nil, fmt.Errorf("%s must be a whole number, not '%s'", p.label(), word)
 			}
 			numbers = append(numbers, n)
 		}
@@ -190,14 +199,14 @@ func (p parameter) read(words []string) (json.RawMessage, error) {
 			value = numbers[0]
 		} else if p.kind.Items.Type == "array" {
 			if len(numbers)%2 != 0 {
-				return nil, problem("Each point needs an x and a y. Nothing was sent")
+				return nil, fmt.Errorf("Each point needs an x and a y. Nothing was sent")
 			}
 			value = slices.Collect(slices.Chunk(numbers, 2))
 		}
 	case p.kind.Type == "string":
 		value = words[0]
 		if p.kind.Enum != nil && !slices.Contains(p.kind.Enum, words[0]) {
-			return nil, problem("%s must be %s, not '%s'", p.label(), p.kind, words[0])
+			return nil, fmt.Errorf("%s must be %s, not '%s'", p.label(), p.kind, words[0])
 		}
 	}
 	return json.Marshal(value)
@@ -239,7 +248,7 @@ func help() string {
 		summary, _, _ := strings.Cut(strings.ReplaceAll(command.about, "\n", " ")+" ", ". ")
 		fmt.Fprintf(&out, "  %-8s %s\n", command.name, summary)
 	}
-	fmt.Fprint(&out, "\ndeskbox COMMAND --help has the options of a command. deskbox --version prints the version.\n")
+	fmt.Fprint(&out, "\ndeskbox COMMAND --help has the options of a command. deskbox --version prints the version.")
 	return out.String()
 }
 
@@ -266,5 +275,5 @@ func (c command) help() string {
 	if options.Len() > 0 {
 		fmt.Fprintf(&out, "\nOptions:\n%s", options.String())
 	}
-	return out.String()
+	return strings.TrimSuffix(out.String(), "\n")
 }

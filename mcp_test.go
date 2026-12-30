@@ -2,11 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +19,9 @@ import (
 type session struct {
 	t       *testing.T
 	folder  string
+	server  *server
 	in      io.WriteCloser
-	replies *bufio.Reader
+	replies chan []byte
 	last    int
 }
 
@@ -27,7 +31,10 @@ type reply struct {
 		Content []struct{ Text string }
 		IsError bool
 	}
-	Error struct{ Code int }
+	Error struct {
+		Code    int
+		Message string
+	}
 }
 
 func startSession(t *testing.T) *session {
@@ -38,14 +45,21 @@ func startSession(t *testing.T) *session {
 	fromClient, in := io.Pipe()
 	out, toClient := io.Pipe()
 	over := make(chan error)
-	go func() { over <- serveMCP(fromClient, toClient) }()
+	server := newServer(toClient)
+	go func() { over <- server.serve(fromClient) }()
 	t.Cleanup(func() {
 		_ = in.Close()
 		if err := <-over; err != nil {
 			t.Error(err)
 		}
 	})
-	return &session{t: t, folder: folder, in: in, replies: bufio.NewReader(out)}
+	replies := make(chan []byte, 100) // more than any test leaves unread
+	go func() {
+		for lines := bufio.NewScanner(out); lines.Scan(); {
+			replies <- bytes.Clone(lines.Bytes())
+		}
+	}()
+	return &session{t: t, folder: folder, server: server, in: in, replies: replies}
 }
 
 func (s *session) line(line string) {
@@ -65,13 +79,14 @@ func (s *session) start(tool, arguments string) int {
 
 func (s *session) reply() reply {
 	s.t.Helper()
-	line, err := s.replies.ReadBytes('\n')
-	if err != nil {
-		s.t.Fatal(err)
-	}
 	var got reply
-	if err := json.Unmarshal(line, &got); err != nil {
-		s.t.Fatal(err)
+	select {
+	case line := <-s.replies:
+		if err := json.Unmarshal(line, &got); err != nil {
+			s.t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		s.t.Fatal("no reply")
 	}
 	return got
 }
@@ -100,6 +115,17 @@ func (s *session) eventually(file, text string) {
 			s.t.Fatalf("%s never had %q", file, text)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// eventuallyNone waits until the client has no desktop.
+func (s *session) eventuallyNone() {
+	s.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.HasPrefix(s.call("see", `{}`), "You have no desktop") {
+		if time.Now().After(deadline) {
+			s.t.Fatal("it is still there")
+		}
 	}
 }
 
@@ -145,15 +171,16 @@ func TestACancelledCallEndsAndGetsNoReply(t *testing.T) {
 	if strings.Contains(requests, "[6,6]") {
 		t.Error("a call was carried out that had been cancelled before")
 	}
-	// A new name, because the client never got the last picture.
-	var names []string
+	// The name stays, and the desktop learns that the client never got the last picture.
+	var lost []string
 	for line := range strings.Lines(requests) {
-		if _, name, named := strings.Cut(line, `"client":`); named {
-			names = append(names, name)
+		if _, client, asked := strings.Cut(strings.TrimSpace(line), `"client":`); asked {
+			lost = append(lost, client)
 		}
 	}
-	if len(names) != 3 || names[0] == names[2] {
-		t.Errorf("names %q", names)
+	name := `"` + clientName + `"`
+	if want := []string{name + "}", name + "}", name + `,"lost":true}`}; !slices.Equal(lost, want) {
+		t.Errorf("sent %q", lost)
 	}
 }
 
@@ -163,12 +190,20 @@ func TestADesktopWhoseStartWasCancelledEnds(t *testing.T) {
 	s.start("up", `{}`)
 	s.eventually("calls", "/tmp/ready")
 	s.cancel(s.last)
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.HasPrefix(s.call("see", `{}`), "You have no desktop") {
-		if time.Now().After(deadline) {
-			t.Fatal("it is still there")
-		}
-	}
+	s.eventuallyNone()
+}
+
+func TestADesktopEndsIfItsStartIsCancelledJustBeforeTheReply(t *testing.T) {
+	s := startSession(t)
+	t.Setenv("SLOW", "yes")
+	id := s.start("up", `{}`)
+	s.eventually("calls", "/tmp/ready")
+	s.server.mutex.Lock() // holds up the reply, but not the start
+	t.Setenv("SLOW", "")
+	time.Sleep(300 * time.Millisecond) // until it has started, which is a few times as long as it takes
+	s.server.cancels[strconv.Itoa(id)]()
+	s.server.mutex.Unlock()
+	s.eventuallyNone()
 }
 
 func TestArgumentsAreChecked(t *testing.T) {
@@ -199,12 +234,28 @@ func TestArgumentsAreChecked(t *testing.T) {
 
 func TestEachRequestGetsWhatItAsksFor(t *testing.T) {
 	s := startSession(t)
-	for _, line := range []string{`{not json`, `[]`, `"text"`, `{"id": 1, "method": "tools/call", "params": "x"}`} {
-		s.line(line)
-		if got := s.reply(); got.Error.Code != -32600 {
-			t.Errorf("%s: %+v", line, got)
+	for _, test := range []struct {
+		line     string
+		id, code int
+		said     string
+	}{
+		{`{not json`, 0, -32600, "Not a valid request"},
+		{`[]`, 0, -32600, "Not a valid request"},
+		{`"text"`, 0, -32600, "Not a valid request"},
+		{`{"id": 1, "method": 5}`, 1, -32600, "Not a valid request"},
+		{`{"id": 2, "method": "tools/call", "params": "x"}`, 2, -32602, "The params must be an object"},
+		{`{"id": 3, "method": "tools/call", "params": {"name": 5}}`, 3, -32602, "The params must be an object"},
+		{`{"id": 4, "method": "tools/call", "params": [1]}`, 4, -32602, "The params must be an object"},
+	} {
+		s.line(test.line)
+		got := s.reply()
+		if got.ID != test.id || got.Error.Code != test.code || !strings.HasPrefix(got.Error.Message, test.said) {
+			t.Errorf("%s: %+v", test.line, got)
 		}
 	}
+	// None of these is a request, so the next reply is for the one below.
+	s.line(`{"jsonrpc": "2.0", "method": "notifications/progress", "params": {"name": 5}}`)
+	s.line(`{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": "x"}`)
 	s.line("")
 	s.line(`{"jsonrpc": "2.0", "method": "notifications/initialized"}`)
 	s.line(`{"jsonrpc": "2.0", "id": 5, "result": {}}`)

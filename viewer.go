@@ -67,7 +67,7 @@ func startBridge(desktop, host string, web int) (string, error) {
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	go func() { _ = command.Wait() }()
 	if err != nil {
-		return "", problem("The viewer could not listen on %s. Is DESKBOX_VIEW_ADDRESS an address of this host?", host)
+		return "", fmt.Errorf("The viewer could not listen on %s. Is DESKBOX_VIEW_ADDRESS an address of this host?", host)
 	}
 	return strings.TrimSpace(line), nil
 }
@@ -87,17 +87,22 @@ func bridge(desktop, host, web string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(port)
+	if err := show(port); err != nil {
+		return err
+	}
+	ended := make(chan error, 2)
 	go func() {
 		for {
 			viewer, err := listener.AcceptTCP()
 			if err != nil {
+				ended <- err // then nobody can use this port, and the next `view` opens another one
 				return
 			}
 			go forward(viewer, desktop, web)
 		}
 	}()
-	return exec.Command("docker", "wait", container(desktop)).Run()
+	go func() { ended <- exec.Command("docker", "wait", container(desktop)).Run() }()
+	return <-ended
 }
 
 // endWhenLost has the system end a connection when the other machine has been silent for viewerLost. Otherwise a viewer

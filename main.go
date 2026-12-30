@@ -55,7 +55,7 @@ func build() error {
 	docker := exec.Command("docker", "build", "--tag", builtImage(), "-")
 	docker.Stdin, docker.Stdout, docker.Stderr = &context, os.Stdout, os.Stderr
 	if err := explained(docker.Run()); err != nil {
-		return problem("Docker did not build the image: %w", err)
+		return fmt.Errorf("Docker did not build the image: %w", err)
 	}
 	return nil
 }

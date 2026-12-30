@@ -29,7 +29,11 @@ linters:
     lll:
       line-length: 120
     staticcheck:
-      checks: [all]
+      checks: [all, -ST1005]
+  exclusions:
+    rules: # as is ST1005: errors here are sentences for the caller
+      - linters: [revive]
+        text: ^error-strings
 formatters:
   enable: [gofmt]
 issues:

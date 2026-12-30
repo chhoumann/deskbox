@@ -7,10 +7,13 @@ image that `./deskbox build` makes.
 """
 
 import base64
+import contextlib
 import json
 import os
 import queue
 import re
+import resource
+import shlex
 import shutil
 import signal
 import socket
@@ -534,6 +537,59 @@ class Pure(unittest.TestCase):
         self.assertIn(f"{still.SECONDS} with still", about("see"))
         self.assertIn(f"still(quiet={still.QUIET}, seconds={still.SECONDS})", tools["script"]["description"])
 
+    def docker_that(self, script: str) -> dict[str, str]:
+        """An environment in which this shell script stands in for docker."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shim = Path(folder.name, "docker")
+        shim.write_text(f"#!/bin/sh\n{script}\n")
+        shim.chmod(0o755)
+        return {**os.environ, "PATH": f"{folder.name}:{os.environ['PATH']}"}
+
+    def test_an_output_that_cannot_be_written_is_an_error(self):
+        for command in ("list",), ("--version",), ("--help",), ("see", "--help"):
+            with self.subTest(command), open("/dev/full", "w") as full:
+                done = subprocess.run([CLI, *command], stdout=full, stderr=subprocess.PIPE, text=True,
+                                      env=self.docker_that("echo deskbox-a 1"))
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("no space left on device", done.stderr)
+
+    def test_the_exit_code_tells_wrong_usage_from_failure(self):
+        env = self.docker_that("exit 1")
+        for command, code in ((), 2), (("nosuch",), 2), (("click", "x", "5"), 2), (("see", "x", "--nosuch"), 2), \
+                (("list",), 1), (("click", "x", "5", "5"), 1), (("--help",), 0):
+            with self.subTest(command):
+                self.assertEqual(subprocess.run([CLI, *command], capture_output=True, env=env).returncode, code)
+
+    def test_a_client_that_closed_the_error_output_keeps_its_server(self):
+        """The server says there that it downloads the image."""
+        server = subprocess.Popen([CLI, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env=self.docker_that('[ "$1" = images ] || exit 1'))
+        self.addCleanup(server.communicate)
+        server.stderr.close()
+        server.stdin.write(b'{"id": 1, "method": "tools/call", "params": {"name": "up"}}\n')
+        server.stdin.flush()
+        self.assertIn(b"Could not download", server.stdout.readline(), "the server ended")
+
+    def test_a_bridge_that_takes_no_more_viewers_ends(self):
+        """Then the next `view` starts another one. Here it runs out of files."""
+        bridge = subprocess.Popen([CLI, "bridge", "x", "127.0.0.1", "0"], stdout=subprocess.PIPE,
+                                  env=self.docker_that("exec sleep 60"),
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (24, 24)))
+        self.addCleanup(bridge.communicate)
+        self.addCleanup(bridge.kill)
+        port, viewers = int(bridge.stdout.readline()), []
+        with contextlib.suppress(OSError):  # it ends in the middle of this
+            for _ in range(24):
+                viewers.append(socket.create_connection(("127.0.0.1", port), timeout=2))
+        try:
+            self.assertNotEqual(bridge.wait(5), 0)
+        except subprocess.TimeoutExpired:
+            self.fail("it still listens")
+        finally:
+            for viewer in viewers:
+                viewer.close()
+
     def test_a_script_reaches_nothing_but_its_functions(self):
         for code in ("import os", "().__class__", "'{0.__class__}'.format(1)", "str.format('{0}', 1)", "__builtins__",
                      "(x for x in []).gi_frame", "click.__globals__", "class A: pass", "try: pass\nexcept: pass",
@@ -995,7 +1051,7 @@ class Exec(unittest.TestCase):
     def test_the_command_that_fills_the_clipboard_for_a_file_dialog(self):
         """As the README has it. xclip stays, to hand out what it holds."""
         recipe = re.search(r"deskbox exec \"\$id\" (sh -c '.*?') \\\n +sh \"\$HOME/(.*?)\"",
-                           (FIXTURES.parent / "README.md").read_text())
+                           (ROOT / "README.md").read_text())
         self.assertEqual(self.exec(*shlex.split(recipe[1]), "sh", f"/home/me/{recipe[2]}"), "")
         self.assertEqual(self.exec("xclip", "-o", "-selection", "clipboard"), "/home/me/app/dist/file.txt")
 
@@ -1617,6 +1673,7 @@ class Isolation(unittest.TestCase):
         link = viewing.communicate()[0].strip()
         host, port = link.split("//")[1].split("/")[0].split(":")
         self.assertEqual(host, "127.0.0.1")
+        self.assertTrue(link.endswith("&view_only=1"), "the page must not offer control")
         listening = [line.split()[1] for line in Path("/proc/net/tcp").read_text().splitlines()
                      if line.split()[1].endswith(f":{int(port):04X}") and line.split()[3] == "0A"]
         address = "".join(f"{byte:02X}" for byte in reversed(socket.inet_aton(host)))
@@ -1636,6 +1693,38 @@ class Isolation(unittest.TestCase):
         run("down", desktop)
         time.sleep(1)
         self.assertNotEqual(subprocess.run(["curl", "-s", "-o", "/dev/null", f"http://{host}:{port}/"]).returncode, 0)
+
+
+    def test_a_viewer_with_control_controls(self):
+        desktop = run("up")
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        link = run("view", desktop, "--control")
+        self.assertNotIn("view_only", link)
+        self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
+        self.assertEqual(run("exec", desktop, "x11vnc", "-query", "viewonly").splitlines()[-1], "ans=viewonly:0")
+
+    def test_the_home_folder_of_a_user_from_a_directory_is_refused(self):
+        """Such a user, for example from LDAP, is not in /etc/passwd. getent finds them, and $HOME can be anything."""
+        shared = tempfile.TemporaryDirectory()
+        self.addCleanup(shared.cleanup)
+        program = Path(shutil.copy(CLI, shared.name))
+        program.chmod(0o755)  # that user is not the one who built it
+
+        def mount(folder: str, *lines: str) -> str:
+            code = ["mkdir -p /srv/people/me/app /tmp/bin", *lines, "chmod 755 /tmp/bin/*",
+                    f"PATH=/tmp/bin:$PATH USER=me HOME=/tmp/elsewhere exec /deskbox up --mount {folder}"]
+            return subprocess.run(
+                ["docker", "run", "--rm", "--init", "--network", "none", "--user", "4321:4321", "--tmpfs",
+                 "/srv:mode=1777", "--entrypoint", "sh", "--mount",
+                 f"type=bind,source={program},target=/deskbox,readonly",
+                 IMAGE, "-c", "\n".join(code)], capture_output=True, text=True).stderr
+
+        known = """printf '#!/bin/sh\n[ "$*" = "passwd 4321" ] && echo me:x:4321:4321::/srv/people/me:/bin/sh\n' """ \
+                ">/tmp/bin/getent"
+        for folder in "/srv/people/me", "/srv/people", "/srv":
+            self.assertIn("refused. It would expose", mount(folder, known))
+        self.assertIn("docker is not installed", mount("/srv/people/me/app", known), "that one is taken")
+        self.assertIn("refused", mount("/srv/people/me", "printf '#!/bin/sh\nexit 2\n' >/tmp/bin/getent"))
 
 
 class LostViewer(unittest.TestCase):

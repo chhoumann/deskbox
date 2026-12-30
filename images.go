@@ -26,7 +26,7 @@ func defaultImage(ctx context.Context) (string, error) {
 	}
 	fmt.Fprintf(os.Stderr, "Downloading %s (about 330 MB, once) ...\n", publishedImage())
 	if _, err := docker(ctx, "pull", "--quiet", publishedImage()); err != nil {
-		return "", problem("Could not download %s: %w\nBuild it on this host instead, which takes a few minutes: "+
+		return "", fmt.Errorf("Could not download %s: %w\nBuild it on this host instead, which takes a few minutes: "+
 			"deskbox build", publishedImage(), err)
 	}
 	return publishedImage(), nil
@@ -43,7 +43,7 @@ func chosenImage(ctx context.Context, image string) (string, error) {
 	} else if here, err := present(ctx, image); err != nil {
 		return "", err
 	} else if !here {
-		return "", problem("Image %s is not on this host. Build or pull it first.", image)
+		return "", fmt.Errorf("Image %s is not on this host. Build or pull it first.", image)
 	}
 	said, err := docker(ctx, "image", "inspect", "--format", "{{json .Config.Labels}}", "--", image)
 	if err != nil {
@@ -54,7 +54,7 @@ func chosenImage(ctx context.Context, image string) (string, error) {
 		return "", err
 	}
 	if its := labels["deskbox.version"]; its != version {
-		return "", problem("Image %s was built from deskbox %s, and this is %s. Build it again FROM %s",
+		return "", fmt.Errorf("Image %s was built from deskbox %s, and this is %s. Build it again FROM %s",
 			image, oldVersion(its), version, publishedImage())
 	}
 	return image, nil

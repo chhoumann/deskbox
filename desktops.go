@@ -27,19 +27,17 @@ const (
 	startSeconds = 30
 )
 
-// problem is an error that the caller can act on. Its text says what to do next.
-func problem(format string, values ...any) error { return fmt.Errorf(format, values...) }
-
 // client is whoever calls: one command of the shell, or an MCP connection. The connection has desktops of its own.
 type client struct {
 	mcp bool
 
 	mutex sync.Mutex
 	held  []*heldDesktop
-	// The name by which each desktop knows this MCP client. Under it the desktop keeps the last screen that the client
-	// saw.
-	knownAs map[string]string
+	lost  map[string]bool // the desktops whose last answer the client never got
 }
+
+// clientName is the name under which a desktop keeps the last screen that this MCP client saw.
+var clientName = randomName(4)
 
 // heldDesktop ends when its stdin closes. The kernel closes it when this process dies, however it dies.
 type heldDesktop struct {
@@ -60,7 +58,7 @@ func randomName(bytes int) string {
 // explained says what to do if there is no docker command, and leaves other errors as they are.
 func explained(err error) error {
 	if errors.Is(err, exec.ErrNotFound) {
-		return problem("docker is not installed or not on PATH. deskbox runs each desktop as a container.")
+		return fmt.Errorf("docker is not installed or not on PATH. deskbox runs each desktop as a container.")
 	}
 	return err
 }
@@ -75,7 +73,7 @@ func docker(ctx context.Context, args ...string) (string, error) {
 		if said := strings.TrimSpace(stderr.String() + stdout.String()); said != "" {
 			return "", errors.New(said)
 		}
-		return "", problem("docker %s failed", args[0])
+		return "", fmt.Errorf("docker %s failed", args[0])
 	}
 	return stdout.String(), explained(err)
 }
@@ -97,7 +95,7 @@ func running(ctx context.Context) (versions map[string]string, order []string, e
 }
 
 func gone(desktop string) error {
-	return problem("No desktop '%s'. It may have ended. Start one with: deskbox up", desktop)
+	return fmt.Errorf("No desktop '%s'. It may have ended. Start one with: deskbox up", desktop)
 }
 
 // oldVersion names a version for a message. Before 0.2.1 images did not name theirs.
@@ -112,11 +110,20 @@ func oldVersion(version string) string {
 // written to save. The desktop stops at once when the client cancels the call or when this process dies, however it
 // dies: both close the pipe.
 func (c *client) ask(ctx context.Context, desktop, tool string, given arguments, save string) (answer, error) {
-	request, err := json.Marshal(struct {
+	message := struct {
 		Tool      string    `json:"tool"`
 		Arguments arguments `json:"arguments"`
-		Client    string    `json:"client,omitempty"`
-	}{tool, given, c.nameFor(desktop)})
+		Client    string    `json:"client,omitempty"` // a command of the shell needs none, as it never looks twice
+		Lost      bool      `json:"lost,omitempty"`
+	}{Tool: tool, Arguments: given}
+	if c.mcp {
+		message.Client = clientName
+		c.mutex.Lock()
+		message.Lost = c.lost[desktop]
+		delete(c.lost, desktop)
+		c.mutex.Unlock()
+	}
+	request, err := json.Marshal(message)
 	if err != nil {
 		return answer{}, err
 	}
@@ -145,13 +152,13 @@ func (c *client) ask(ctx context.Context, desktop, tool string, given arguments,
 			return answer{}, gone(desktop)
 		}
 		if its != version {
-			return answer{}, problem("Desktop %s runs deskbox %s, and this is %s. Start a new one with: deskbox up",
+			return answer{}, fmt.Errorf("Desktop %s runs deskbox %s, and this is %s. Start a new one with: deskbox up",
 				desktop, oldVersion(its), version)
 		}
 		if said := strings.TrimSpace(stderr.String()); said != "" {
 			return answer{}, errors.New(said)
 		}
-		return answer{}, problem("%s failed", tool)
+		return answer{}, fmt.Errorf("%s failed", tool)
 	}
 	line, file, _ := bytes.Cut(stdout.Bytes(), []byte("\n"))
 	if save != "" && len(file) > 0 {
@@ -164,24 +171,11 @@ func (c *client) ask(ctx context.Context, desktop, tool string, given arguments,
 	return reply, err
 }
 
-// nameFor returns the name of this client in a desktop. A command of the shell needs none, as it never looks twice.
-func (c *client) nameFor(desktop string) string {
-	if !c.mcp {
-		return ""
-	}
+// lose notes that the client never got the last answer of a desktop, and with it perhaps a picture.
+func (c *client) lose(desktop string) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	if c.knownAs[desktop] == "" {
-		c.knownAs[desktop] = randomName(4)
-	}
-	return c.knownAs[desktop]
-}
-
-// forget makes the next pictures of a desktop show the whole screen again.
-func (c *client) forget(desktop string) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	delete(c.knownAs, desktop)
+	c.lost[desktop] = true
 }
 
 // mine returns the desktops that this connection started and that still run.
@@ -261,7 +255,8 @@ func (c *client) up(ctx context.Context, given arguments) (answer, error) {
 		if err != nil {
 			return answer{}, err
 		}
-		defer context.AfterFunc(ctx, func() { _ = desktop.stdin.Close() })() // nobody would learn its id
+		// Nobody would learn its id. A call can be cancelled until its answer is sent.
+		context.AfterFunc(ctx, func() { _ = desktop.stdin.Close() })
 		ended = func() (bool, error) {
 			select {
 			case <-desktop.ended:
@@ -284,14 +279,14 @@ func (c *client) up(ctx context.Context, given arguments) (answer, error) {
 		if over, err := ended(); err != nil {
 			return answer{}, err
 		} else if over {
-			return answer{}, problem("The desktop ended while starting. Was %s built from this version of deskbox? "+
+			return answer{}, fmt.Errorf("The desktop ended while starting. Was %s built from this version of deskbox? "+
 				"Does a --mount hide a folder it needs, such as /usr/bin?", image)
 		}
 		if time.Now().After(deadline) {
 			if _, err := c.remove(ctx, id); err != nil {
 				return answer{}, err
 			}
-			return answer{}, problem("The desktop did not start within %d seconds. Is the host overloaded?",
+			return answer{}, fmt.Errorf("The desktop did not start within %d seconds. Is the host overloaded?",
 				startSeconds)
 		}
 	}
@@ -301,7 +296,7 @@ func (c *client) up(ctx context.Context, given arguments) (answer, error) {
 func notStarted(ctx context.Context, said string) error {
 	has, err := docker(ctx, "info", "--format", "{{.NCPU}}")
 	if n, unknown := strconv.Atoi(strings.TrimSpace(has)); err == nil && unknown == nil && n < cpus {
-		return problem("Docker has %d CPUs, and each desktop needs %d. If Docker runs in a virtual machine, as on "+
+		return fmt.Errorf("Docker has %d CPUs, and each desktop needs %d. If Docker runs in a virtual machine, as on "+
 			"macOS, give that more: with Colima `colima stop` and then `colima start --cpu %d --memory 8`, in Docker "+
 			"Desktop under Settings, Resources. Otherwise this machine is too small for deskbox.", n, cpus, cpus)
 	}
@@ -331,8 +326,8 @@ func (c *client) remove(ctx context.Context, id string) (answer, error) {
 	if _, err := docker(ctx, "rm", "--force", container(id)); err != nil {
 		return answer{}, err
 	}
-	c.forget(id)
 	c.mutex.Lock()
+	delete(c.lost, id)
 	held := slices.Clone(c.held)
 	c.mutex.Unlock()
 	for _, desktop := range held {

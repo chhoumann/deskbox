@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -33,6 +34,43 @@ func TestMountsThatWouldExposeTheHostAreRefused(t *testing.T) {
 		if _, err := mountOption(path); err == nil || !strings.Contains(err.Error(), "would hide the desktop's own /") {
 			t.Errorf("%q: %v", path, err)
 		}
+	}
+}
+
+// Colima keeps the socket of Docker in the home folder, where no list of system folders has it.
+func TestASocketIsRefusedWhereverItIs(t *testing.T) {
+	folder, err := os.MkdirTemp("/tmp", "deskbox") // short, because the name of a socket is limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(folder) }()
+	socket, link := filepath.Join(folder, "docker.sock"), filepath.Join(folder, "link")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	if err := os.Symlink(socket, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{socket, socket + ":rw", link} {
+		if option, err := mountOption(path); err == nil || !strings.Contains(err.Error(), "refused. It would expose") {
+			t.Errorf("%s: %q, %v", path, option, err)
+		}
+	}
+}
+
+func TestTheHomeFolderIsFoundWithoutHOME(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "") // so that it comes back afterwards
+	if err := os.Unsetenv("HOME"); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := expanded("~/x"); err != nil || path != filepath.Join(me.HomeDir, "x") {
+		t.Errorf("%q, %v", path, err)
 	}
 }
 

@@ -2,14 +2,17 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 )
+
+func myHome() (string, error) { return homeOf(strconv.Itoa(os.Getuid())) }
 
 // expanded replaces ~ and ~user, which a shell does not do after --mount= and an MCP client never does.
 func expanded(path string) (string, error) {
@@ -17,15 +20,13 @@ func expanded(path string) (string, error) {
 		return path, nil
 	}
 	name, rest, _ := strings.Cut(path[1:], "/")
-	if name == "" {
-		home, err := os.UserHomeDir()
-		return filepath.Join(home, rest), err
+	home, err := os.Getenv("HOME"), error(nil)
+	if name != "" {
+		home, err = homeOf(name)
+	} else if home == "" {
+		home, err = myHome()
 	}
-	owner, err := user.Lookup(name)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(owner.HomeDir, rest), nil
+	return filepath.Join(home, rest), err
 }
 
 // mountOption checks a --mount and returns it as Docker wants it.
@@ -33,7 +34,7 @@ func mountOption(item string) (string, error) {
 	path, writable := strings.CutSuffix(item, ":rw")
 	expandedPath, err := expanded(path)
 	if err != nil || path == "" { // an empty path would be the current folder
-		return "", problem("--mount '%s': no such file or directory", path)
+		return "", fmt.Errorf("--mount '%s': no such file or directory", path)
 	}
 	shown, err := filepath.Abs(expandedPath)
 	if err != nil {
@@ -44,19 +45,19 @@ func mountOption(item string) (string, error) {
 		if cause, is := errors.AsType[*fs.PathError](err); is {
 			err = cause.Err
 		}
-		return "", problem("--mount '%s': %w", path, err)
+		return "", fmt.Errorf("--mount '%s': %w", path, err)
 	}
 	// The desktop is Linux on every host.
 	if slices.Contains([]string{"/bin", "/etc", "/lib", "/lib64", "/opt", "/sbin", "/usr"}, shown) {
-		return "", problem("--mount %s: refused. It would hide the desktop's own %s, which it needs to run. "+
+		return "", fmt.Errorf("--mount %s: refused. It would hide the desktop's own %s, which it needs to run. "+
 			"Name the folder in it that the app needs.", path, shown)
 	}
 	exposes, err := exposesHost(source)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("--mount %s: refused, because it could be your home folder: %w", path, err)
 	}
 	if exposes {
-		return "", problem("--mount %s: refused. It would expose the host itself: a home directory, a system "+
+		return "", fmt.Errorf("--mount %s: refused. It would expose the host itself: a home directory, a system "+
 			"folder or a socket. Name the folder the app needs.", path)
 	}
 	// Docker reads this as one line of CSV.
@@ -71,11 +72,10 @@ func mountOption(item string) (string, error) {
 // exposesHost tells whether a mount of this path would give a desktop the host itself. hostFolders and hostRoots are
 // those of the system that this is built for.
 func exposesHost(path string) (bool, error) {
-	me, err := user.Current() // not $HOME, which the caller can change
+	home, err := myHome() // not $HOME, which the caller can change
 	if err != nil {
 		return false, err
 	}
-	home := me.HomeDir
 	if resolved, err := filepath.EvalSymlinks(home); err == nil { // else it does not exist
 		home = resolved
 	}
@@ -122,7 +122,7 @@ func outputFile(save string) (string, error) {
 		}
 	}
 	if err != nil {
-		return "", problem("Cannot write %s: name a file in an existing folder that you can write to.", save)
+		return "", fmt.Errorf("Cannot write %s: name a file in an existing folder that you can write to.", save)
 	}
 	return path, nil
 }

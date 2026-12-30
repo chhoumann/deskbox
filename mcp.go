@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,12 +35,14 @@ type server struct {
 type request struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
-	Params struct {
-		ProtocolVersion string          `json:"protocolVersion"`
-		Name            string          `json:"name"`
-		Arguments       json.RawMessage `json:"arguments"`
-		RequestID       json.RawMessage `json:"requestId"`
-	} `json:"params"`
+	Params json.RawMessage `json:"params"`
+}
+
+type params struct {
+	ProtocolVersion string          `json:"protocolVersion"`
+	Name            string          `json:"name"`
+	Arguments       json.RawMessage `json:"arguments"`
+	RequestID       json.RawMessage `json:"requestId"`
 }
 
 type tool struct {
@@ -89,20 +92,17 @@ func (c command) tool() tool {
 		"readOnlyHint": c.name == "list", "destructiveHint": c.name == "down", "openWorldHint": false}}
 }
 
-// serveMCP answers the requests of a client until it goes away. The desktops that it started end with this process.
-func serveMCP(in io.Reader, out io.Writer) error {
-	s := &server{client: &client{mcp: true, knownAs: map[string]string{}}, out: out,
+func newServer(out io.Writer) *server {
+	return &server{client: &client{mcp: true, lost: map[string]bool{}}, out: out,
 		cancels: map[string]context.CancelFunc{}, latest: map[string]<-chan struct{}{}}
+}
+
+// serve answers the requests of a client until it goes away. The desktops that it started end with this process.
+func (s *server) serve(in io.Reader) error {
 	for lines := bufio.NewReader(in); ; {
 		line, err := lines.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
-			var asked request
-			if wrong := json.Unmarshal(line, &asked); wrong != nil { // only this line is lost
-				s.answer(json.RawMessage("null"), "error",
-					map[string]any{"code": -32600, "message": fmt.Sprintf("Not a valid request: %v", wrong)})
-			} else {
-				s.handle(asked)
-			}
+			s.handle(line)
 		}
 		if err == io.EOF {
 			return nil
@@ -112,74 +112,92 @@ func serveMCP(in io.Reader, out io.Writer) error {
 	}
 }
 
-// answer sends a reply, which has either a result or an error.
-func (s *server) answer(id json.RawMessage, key string, value any) {
-	reply, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, key: value})
+// The errors of JSON-RPC.
+const (
+	invalidRequest = -32600
+	unknownMethod  = -32601
+	invalidParams  = -32602
+)
+
+func (s *server) refuse(id json.RawMessage, code int, why string) {
+	s.reply(id, "error", map[string]any{"code": code, "message": why})
+}
+
+// reply sends either a result or an error.
+func (s *server) reply(id json.RawMessage, key string, value any) {
+	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, key: value})
 	if err != nil {
 		panic(err) // a type that has no JSON
 	}
 	s.writing.Lock()
 	defer s.writing.Unlock()
-	_, _ = s.out.Write(append(reply, '\n')) // a client that is gone also closes our stdin, which ends serveMCP
+	_, _ = s.out.Write(append(line, '\n')) // a client that is gone also closes our stdin, which ends serve
 }
 
-func (s *server) handle(asked request) {
+func (s *server) handle(line []byte) {
+	var asked request
+	if json.Unmarshal(line, &asked) != nil { // it has read the id if there is one
+		s.refuse(asked.ID, invalidRequest, "Not a valid request")
+		return
+	}
+	var with params
+	fits := len(asked.Params) == 0 || json.Unmarshal(asked.Params, &with) == nil
 	if asked.Method == "notifications/cancelled" {
 		s.mutex.Lock()
 		defer s.mutex.Unlock()
-		if cancel, runs := s.cancels[string(asked.Params.RequestID)]; runs {
+		if cancel, runs := s.cancels[string(with.RequestID)]; runs {
 			cancel()
 		}
 		return
 	}
-	if asked.ID == nil || string(asked.ID) == "null" || asked.Method == "" {
+	if len(asked.ID) == 0 || string(asked.ID) == "null" || asked.Method == "" {
 		return // another notification, or a reply to a request that we never send
 	}
 	switch asked.Method {
 	case "initialize":
-		protocol := asked.Params.ProtocolVersion
-		if protocol == "" {
-			protocol = "2025-06-18"
-		}
-		s.answer(asked.ID, "result", map[string]any{
-			"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}},
-			"serverInfo": map[string]any{"name": "deskbox", "version": version}, "instructions": instructions})
+		s.reply(asked.ID, "result", map[string]any{
+			"protocolVersion": cmp.Or(with.ProtocolVersion, "2025-06-18"),
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "deskbox", "version": version}, "instructions": instructions})
 	case "tools/list":
 		tools := []tool{}
 		for _, command := range commands {
 			tools = append(tools, command.tool())
 		}
-		s.answer(asked.ID, "result", map[string]any{"tools": tools})
+		s.reply(asked.ID, "result", map[string]any{"tools": tools})
 	case "tools/call":
-		s.start(asked)
+		if !fits {
+			s.refuse(asked.ID, invalidParams, "The params must be an object with the name of a tool and its arguments")
+			return
+		}
+		s.start(asked.ID, with)
 	case "ping":
-		s.answer(asked.ID, "result", map[string]any{})
+		s.reply(asked.ID, "result", map[string]any{})
 	default:
-		s.answer(asked.ID, "error", map[string]any{"code": -32601, "message": "No method " + asked.Method})
+		s.refuse(asked.ID, unknownMethod, "No method "+asked.Method)
 	}
 }
 
 // start carries out a call beside the others, but those for one desktop in the order they came. Only down does not
 // wait: it ends the desktop, and with it a call that is stuck.
-func (s *server) start(asked request) {
-	what, given, wrong := s.checked(asked.Params.Name, asked.Params.Arguments)
+func (s *server) start(request json.RawMessage, call params) {
+	what, given, wrong := s.checked(call.Name, call.Arguments)
 	desktop := get[string](given, desktopID.name)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	id := string(asked.ID)
+	ctx, cancel := context.WithCancel(context.Background()) // which only the client does
+	id := string(request)
 	s.mutex.Lock()
 	s.cancels[id] = cancel
 	s.mutex.Unlock()
 
 	var previous <-chan struct{}
 	over := make(chan struct{})
-	if desktop != "" && asked.Params.Name != "down" {
+	if desktop != "" && call.Name != "down" {
 		previous = s.latest[desktop]
 		s.latest[desktop] = over
 	}
 	go func() {
 		defer close(over)
-		defer cancel()
 		if previous != nil {
 			<-previous
 		}
@@ -188,16 +206,16 @@ func (s *server) start(asked request) {
 			reply, err = s.client.perform(ctx, what, given)
 		}
 		s.mutex.Lock()
-		delete(s.cancels, id)
+		delete(s.cancels, id) // from here on it can no longer be cancelled
 		s.mutex.Unlock()
 		if ctx.Err() != nil {
-			s.client.forget(desktop) // the client never got this picture
+			s.client.lose(desktop)
 			return
 		}
 		if err != nil {
 			reply = answer{Text: err.Error(), Failed: true}
 		}
-		s.answer(asked.ID, "result", reply.asToolResult())
+		s.reply(request, "result", reply.asToolResult())
 	}()
 }
 
@@ -218,13 +236,13 @@ func (a answer) asToolResult() map[string]any {
 func (s *server) checked(name string, raw json.RawMessage) (*command, arguments, error) {
 	i := slices.IndexFunc(commands, func(c command) bool { return c.name == name })
 	if i < 0 {
-		return nil, nil, problem("Unknown tool '%s'", name)
+		return nil, nil, fmt.Errorf("Unknown tool '%s'", name)
 	}
 	what := &commands[i]
 	given := arguments{}
 	if raw != nil {
 		if json.Unmarshal(raw, &given) != nil {
-			return nil, nil, problem("The arguments must be an object")
+			return nil, nil, fmt.Errorf("The arguments must be an object")
 		}
 		if given == nil { // null
 			given = arguments{}
@@ -241,27 +259,27 @@ func (s *server) checked(name string, raw json.RawMessage) (*command, arguments,
 		return slices.Contains(names, name)
 	})
 	if len(unknown) > 0 {
-		return nil, nil, problem("Unknown argument %s. %s takes: %s",
+		return nil, nil, fmt.Errorf("Unknown argument %s. %s takes: %s",
 			strings.Join(unknown, ", "), name, strings.Join(names, ", "))
 	}
 	if len(missing) > 0 {
-		return nil, nil, problem("Missing argument %s", strings.Join(missing, ", "))
+		return nil, nil, fmt.Errorf("Missing argument %s", strings.Join(missing, ", "))
 	}
 	if _, is := given[desktopID.name]; !is && slices.Contains(names, desktopID.name) {
 		mine := s.client.mine()
 		switch len(mine) {
 		case 0:
-			return nil, nil, problem("You have no desktop. Start one with up.")
+			return nil, nil, fmt.Errorf("You have no desktop. Start one with up.")
 		case 1:
 			given[desktopID.name] = json.RawMessage(`"` + mine[0] + `"`)
 		default:
-			return nil, nil, problem("You have %d desktops: %s. Say which one with desktop.",
+			return nil, nil, fmt.Errorf("You have %d desktops: %s. Say which one with desktop.",
 				len(mine), strings.Join(mine, ", "))
 		}
 	}
 	for _, parameter := range what.parameters {
 		if value, is := given[parameter.name]; is && !parameter.matches(value) {
-			return nil, nil, problem("%s must be %s, not %s. Nothing was sent.", parameter.name, parameter.kind, value)
+			return nil, nil, fmt.Errorf("%s must be %s, not %s. Nothing was sent.", parameter.name, parameter.kind, value)
 		}
 	}
 	return what, given, nil

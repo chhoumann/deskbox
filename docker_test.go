@@ -131,7 +131,7 @@ func TestTooFewProcessorsAreExplained(t *testing.T) {
 	t.Setenv("VERSION", version)
 	t.Setenv("CPUS", "2") // as in the virtual machine that Colima makes
 	for _, mcp := range []bool{true, false} {
-		c := client{mcp: mcp, knownAs: map[string]string{}}
+		c := client{mcp: mcp, lost: map[string]bool{}}
 		if _, err := c.up(context.Background(), arguments{}); err == nil ||
 			!strings.HasPrefix(err.Error(), "Docker has 2 CPUs, and each desktop needs 4. ") ||
 			!strings.Contains(err.Error(), "colima start --cpu 4") {
