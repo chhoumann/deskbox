@@ -1,6 +1,7 @@
 """Arms: the versions of deskbox that the agent under test gets. README.md explains the file format."""
 
 import dataclasses
+import errno
 import hashlib
 import importlib.util
 import io
@@ -87,6 +88,16 @@ def swapped_in(path: Path, data: bytes, mode: int = 0o644) -> None:
     fresh.replace(path)
 
 
+def moved_in(fresh: Path, kept: Path) -> None:
+    """Puts a finished folder in its place. If another trial or suite was faster with the same one, this one goes."""
+    try:
+        fresh.rename(kept)
+    except OSError as error:
+        if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):  # Linux says the second, and POSIX allows both
+            raise
+        shutil.rmtree(fresh)
+
+
 def is_source(name: str) -> bool:
     """Whether this file or folder of the repository is part of the program or of the image: src up to 0.4, and the
     others since."""
@@ -118,10 +129,7 @@ def frozen(source: dict[str, str]) -> tuple[Path, str]:
         tar = subprocess.run(["git", "archive", label, *names], cwd=REPO, check=True, capture_output=True).stdout
         tarfile.open(fileobj=io.BytesIO(tar)).extractall(fresh, filter="tar")
     kept = CACHE / digest(*(fresh / name for name in names))
-    if kept.exists():
-        shutil.rmtree(fresh)
-    else:
-        fresh.rename(kept)
+    moved_in(fresh, kept)
     return kept, label
 
 
@@ -154,7 +162,10 @@ def built(tag: str, *how: str) -> str:
     image never stands in for another recipe."""
     if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode:
         print(f"Building {tag}. The first time this takes about ten minutes.", file=sys.stderr, flush=True)
-        subprocess.run(["docker", "build", "-q", "-t", tag, *how], check=True, stdout=subprocess.DEVNULL)
+        done = subprocess.run(["docker", "build", "-q", "-t", tag, *how], stdout=subprocess.DEVNULL)
+        # Docker fails if another suite has just given the same tag to the same image.
+        if done.returncode and subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode:
+            raise subprocess.CalledProcessError(done.returncode, done.args)
     return tag
 
 

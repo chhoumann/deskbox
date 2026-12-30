@@ -10,14 +10,18 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
-from arms import CACHE, HERE, load_arm
+from arms import CACHE, HERE, load_arm, moved_in
 from desktop import Infra
 
 # Blender's renderer and GIMP need a display. Xvfb writes its number once it accepts clients.
 DISPLAYED = "read -r n < <(Xvfb -screen 0 1280x800x24 -nolisten tcp -displayfd 1 2>/dev/null) && export DISPLAY=:$n\n"
+
+
+PREPARING = threading.Lock()  # of the readers' image, which the first trial builds that asks for it
 
 
 @functools.cache
@@ -37,7 +41,8 @@ def contained(script: str, files: dict[str, bytes], seconds: int = SECONDS) -> d
     """Runs a shell script in a new container. It finds the files in /in and returns what it writes to /out. The same
     question about the same files is answered from the cache, because one end state is judged many times. A reader that runs
     out of time or memory, and a failure of Docker, are Infra: they say nothing about the files."""
-    image, ident = reader()
+    with PREPARING:
+        image, ident = reader()
     total = hashlib.sha256(ident + script.encode())
     for name, data in sorted(files.items()):
         total.update(f"\0{name}\0{len(data)}\0".encode() + data)
@@ -93,9 +98,7 @@ def contained(script: str, files: dict[str, bytes], seconds: int = SECONDS) -> d
                 raise Infra(f"reading was stopped ({done.returncode}): {(done.stdout + done.stderr)[-1000:]}")
             if done.returncode:
                 raise RuntimeError(f"reading failed ({done.returncode}): {(done.stdout + done.stderr)[-1500:]}")
-            (work / "out").rename(kept)
-        except FileExistsError:  # another trial read the same files at the same time
-            pass
+            moved_in(work / "out", kept)
         finally:
             shutil.rmtree(work, ignore_errors=True)
     return {p.name: p.read_bytes() for p in kept.iterdir() if p.is_file() and not p.is_symlink()}
