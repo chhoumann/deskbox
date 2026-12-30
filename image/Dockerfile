@@ -62,7 +62,13 @@ RUN mkdir -p /opt/novnc /opt/websockify \
  `# Without capabilities or setuid, a writable passwd file gives nobody more rights.` \
  && userdel --remove ubuntu 2>/dev/null && chmod 666 /etc/passwd
 
-COPY --chmod=755 desktop presskey grab accessible lifeline /usr/local/bin/
+COPY --chmod=755 desktop /usr/local/bin/
+# The program that deskbox calls for everything it does in a desktop: PROTOCOL.md. It starts again for every call, so it
+# is compiled here. Its interpreter has a name of its own, so that `pkill -f python` does not end it with a Python app.
+COPY --chmod=755 inside/*.py /usr/local/lib/deskbox/
+RUN python3 -m compileall -q /usr/local/lib/deskbox \
+ && ln -s /usr/bin/python3 /usr/local/lib/deskbox/interpreter \
+ && ln -s /usr/local/lib/deskbox/inside.py /usr/local/bin/inside
 
 # Everything else in the image carries its own licence files. The archive of Cua Driver does not.
 COPY --chmod=644 THIRD_PARTY_NOTICES.md /usr/share/doc/deskbox/
@@ -78,7 +84,7 @@ ADD --checksum=sha256:a8283559282c99a698df16b3e791cefdd1a9b09aadd67f0aad13077c06
     /usr/share/doc/cua-driver/
 LABEL org.opencontainers.image.source=https://github.com/chhoumann/deskbox
 # Images built from this one have both too, and so do their desktops. deskbox works only with its own version: up reads
-# the label, and lifeline compares the variable with the version of the program that wants to send input.
+# the label, and inside compares the variable with the version of the deskbox that calls it.
 ENV DESKBOX_VERSION=0.5.0
 LABEL deskbox.version=$DESKBOX_VERSION
 

@@ -1,4 +1,5 @@
 __pycache__/
+/deskbox
 /dist/
 /website/dist/
 /website/node_modules/

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Makes the files of a release in dist/: the program for each system, their checksums, and the Homebrew formula with
+# these checksums. The same commit and the same Go give the same bytes. Needs GNU tar.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rm -rf dist
+mkdir dist
+
+while read -r system processor name; do # the name is what `uname -s` and `uname -m` say there
+  CGO_ENABLED=0 GOOS=$system GOARCH=$processor \
+    go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/deskbox
+  tar --create --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="@$(git log -1 --format=%ct)" \
+    LICENSE --directory=dist deskbox | gzip -n9 >"dist/deskbox-$name.tar.gz"
+  rm dist/deskbox
+done <<END
+darwin arm64 Darwin-arm64
+darwin amd64 Darwin-x86_64
+linux arm64 Linux-aarch64
+linux amd64 Linux-x86_64
+END
+
+(cd dist && sha256sum -- *.tar.gz >checksums.txt)
+filled=(-e "s/VERSION/$(sed -n 's/^ENV DESKBOX_VERSION=//p' image/Dockerfile)/")
+while read -r checksum file; do
+  filled+=(-e "s/\"$file\"/\"$checksum\"/")
+done <dist/checksums.txt
+sed "${filled[@]}" scripts/deskbox.rb >dist/deskbox.rb
