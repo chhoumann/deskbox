@@ -144,8 +144,8 @@ func TestTooFewProcessorsAreExplained(t *testing.T) {
 	}
 }
 
-// A desktop that waits between its creation and its start. With -d the client then goes, and otherwise it stays until
-// its stdin is closed.
+// A desktop that waits between its creation and its start, and then warns, as Docker does if the kernel cannot limit
+// swap. With -d the client goes after the start, and otherwise it stays until its stdin is closed.
 const slowStartStandIn = `
 case "$1 $2" in
 "images "*) echo id ;;
@@ -153,6 +153,7 @@ case "$1 $2" in
 "run --rm")
 	echo created >"$HERE/state"
 	until [ -e "$HERE/go" ]; do sleep 0.01; done
+	echo "WARNING: Your kernel does not support swap limit capabilities" >&2
 	echo running >"$HERE/state"
 	case " $* " in *" -d "*) exit ;; esac
 	cat >/dev/null
@@ -207,6 +208,24 @@ func TestCtrlCBetweenCreationAndStartLeavesNoDeadContainer(t *testing.T) {
 				t.Errorf("Ctrl+C between creation and start left the container %q, want %q", contents(t, state), test.want)
 			}
 		})
+	}
+}
+
+func TestAFailedStartSaysWhatDockerSaid(t *testing.T) {
+	standIn(t, `case "$1" in
+images) echo id ;;
+image) echo '{"deskbox.version":"'$VERSION'"}' ;;
+info) echo 8 ;;
+run) echo "docker: no space left on device" >&2; exit 125 ;;
+*) exit 1 ;;
+esac`)
+	t.Setenv("VERSION", version)
+	for _, mcp := range []bool{true, false} {
+		c := client{mcp: mcp, lost: map[string]bool{}}
+		if _, err := c.up(context.Background(), arguments{}); err == nil ||
+			err.Error() != "docker: no space left on device" {
+			t.Errorf("mcp %v: %v", mcp, err)
+		}
 	}
 }
 

@@ -620,7 +620,7 @@ class Pure(unittest.TestCase):
 import os, sys
 rows = [kept(), len(os.listdir('/'))]
 def show(row, *more, last=None):
-    for item in more: print(row, item, last, sep='')
+    for item in more: print(chr(row), item, last, sep='')
 for line in open('notes').read(): show(line)
 try: print(type(rows))
 except KeyError as error: print(repr(error))
@@ -629,9 +629,10 @@ open('notes').read()""")
         first, *rest = text.removesuffix(" Nothing was sent.").splitlines()
         self.assertEqual(first, "Line 1: import is not available in scripts.")
         self.assertEqual(rest[0], "Line 2: .listdir is not available in scripts.")
-        self.assertEqual(sorted(rest[1:3]), ["Line 5: .read is not available in scripts.",
+        self.assertEqual(rest[1], "Line 4: chr is not available in scripts.")
+        self.assertEqual(sorted(rest[2:4]), ["Line 5: .read is not available in scripts.",
                                              "Line 5: open is not available in scripts."])
-        self.assertEqual(sorted(rest[3:]), [
+        self.assertEqual(sorted(rest[4:]), [
             "Line 6: In a script, type(text) types a text into the app and returns nothing. To see what a value is, "
             "print it.",
             "Line 6: try is not available in scripts.",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -42,10 +44,10 @@ var clientName = randomName(4)
 
 // heldDesktop ends when its stdin closes. The kernel closes it when this process dies, however it dies.
 type heldDesktop struct {
-	id     string
-	stdin  io.Closer
-	stderr bytes.Buffer  // to read once it has ended
-	ended  chan struct{} // closed then
+	id    string
+	stdin io.Closer
+	said  string        // by Docker, to read once it has ended
+	ended chan struct{} // closed then
 }
 
 func container(desktop string) string { return "deskbox-" + desktop }
@@ -66,30 +68,40 @@ func explained(err error) error {
 
 // docker runs a docker command and returns what it prints.
 func docker(ctx context.Context, args ...string) (string, error) {
-	return output(exec.CommandContext(ctx, "docker", args...))
-}
-
-// starting is the docker command that starts a desktop. It creates the container first and then starts it, and one that
-// was only created stays forever, although it has --rm. Ctrl+C reaches all processes of the terminal, so this one has a
-// session of its own and always gets to the start. From then on the desktop ends as any other whose owner is gone.
-func starting(run []string) *exec.Cmd {
-	command := exec.Command("docker", run...)
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return command
-}
-
-// output runs a docker command and returns what it prints.
-func output(command *exec.Cmd) (string, error) {
 	var stdout, stderr bytes.Buffer
+	command := exec.CommandContext(ctx, "docker", args...)
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
 	if _, failed := errors.AsType[*exec.ExitError](err); failed {
 		if said := strings.TrimSpace(stderr.String() + stdout.String()); said != "" {
 			return "", errors.New(said)
 		}
-		return "", fmt.Errorf("docker %s failed", command.Args[1])
+		return "", fmt.Errorf("docker %s failed", args[0])
 	}
 	return stdout.String(), explained(err)
+}
+
+// starting is the docker command that starts a desktop, and what reads its errors once it has ended. It creates the
+// container first and then starts it, and one that was only created stays forever, although it has --rm. So the end of
+// this process must not stop it in between. It has a session of its own, because Ctrl+C reaches all processes of the
+// terminal, and its errors go to a file, because a warning to a pipe that nobody reads any more would end it. From the
+// start on, the desktop ends as any other whose owner is gone.
+func starting(run []string) (command *exec.Cmd, said func() string, err error) {
+	file, err := os.CreateTemp("", "deskbox-")
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.Remove(file.Name()); err != nil { // it stays as long as it is open
+		return nil, nil, err
+	}
+	command = exec.Command("docker", run...)
+	command.Stderr = file
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return command, func() string {
+		defer func() { _ = file.Close() }()
+		text, _ := io.ReadAll(io.NewSectionReader(file, 0, math.MaxInt64))
+		return strings.TrimSpace(string(text))
+	}, nil
 }
 
 // running returns the desktops on this host, each with the version of its image, and their order.
@@ -217,8 +229,10 @@ func (c *client) mine() []string {
 // hold starts a desktop that ends with this process.
 func (c *client) hold(id string, run []string) (*heldDesktop, error) {
 	desktop := &heldDesktop{id: id, ended: make(chan struct{})}
-	command := starting(run)
-	command.Stderr = &desktop.stderr
+	command, said, err := starting(run)
+	if err != nil {
+		return nil, err
+	}
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -228,7 +242,8 @@ func (c *client) hold(id string, run []string) (*heldDesktop, error) {
 		return nil, explained(err)
 	}
 	go func() {
-		_ = command.Wait() // its stderr says why it ended
+		_ = command.Wait() // what it said tells why it ended
+		desktop.said = said()
 		close(desktop.ended)
 	}()
 	c.mutex.Lock()
@@ -277,16 +292,23 @@ func (c *client) up(ctx context.Context, given arguments) (answer, error) {
 		ended = func() (bool, error) {
 			select {
 			case <-desktop.ended:
-				if said := strings.TrimSpace(desktop.stderr.String()); said != "" {
-					return true, notStarted(ctx, said)
+				if desktop.said != "" {
+					return true, notStarted(ctx, desktop.said)
 				}
 				return true, nil
 			default:
 				return false, nil
 			}
 		}
-	} else if _, err := output(starting(append(run, "-d", image, "lease", strconv.Itoa(leaseSeconds)))); err != nil {
-		return answer{}, notStarted(ctx, err.Error())
+	} else {
+		command, said, err := starting(append(run, "-d", image, "lease", strconv.Itoa(leaseSeconds)))
+		if err != nil {
+			return answer{}, err
+		}
+		err = command.Run()
+		if why := said(); err != nil {
+			return answer{}, notStarted(ctx, cmp.Or(why, fmt.Sprintf("docker run failed: %v", explained(err))))
+		}
 	}
 
 	for deadline := time.Now().Add(startSeconds * time.Second); ; time.Sleep(50 * time.Millisecond) {
