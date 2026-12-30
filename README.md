@@ -27,17 +27,19 @@ A script runs these commands, not a live agent. Every command and result is real
 
 ## Quickstart
 
-You need Linux on x86_64 or arm64, Docker 25 or newer that your user can run, Python 3.10 or newer, and 1.5 GB of disk. Rootless Docker works in part, and other systems are not supported yet: see [Platforms](#platforms).
+This page describes the coming version 0.5.0. The released one is 0.4.3: use that number where the page says 0.5.0. It has no `--still`, `still()` or `fill_field`, and keeps no helpers between scripts.
+
+You need Linux on x86_64 (arm64 comes with 0.5.0), Docker 25 or newer that your user can run, Python 3.10 or newer, and 1.5 GB of disk. Rootless Docker works in part, and other systems are not supported yet: see [Platforms](#platforms).
 
 Install the `deskbox` command with one of these:
 
 ```sh
-uv tool install git+https://github.com/chhoumann/deskbox@v0.5.0
-pipx install git+https://github.com/chhoumann/deskbox@v0.5.0
-pip install git+https://github.com/chhoumann/deskbox@v0.5.0     # in a virtual environment
+uv tool install git+https://github.com/chhoumann/deskbox@v0.4.3
+pipx install git+https://github.com/chhoumann/deskbox@v0.4.3
+pip install git+https://github.com/chhoumann/deskbox@v0.4.3     # in a virtual environment
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.5.0 deskbox --help`.
+Or run it without installing: `uvx --from git+https://github.com/chhoumann/deskbox@v0.4.3 deskbox --help`.
 
 ### From the shell
 
@@ -75,7 +77,7 @@ Other clients take the command `deskbox` with the argument `mcp`. A client with 
 | **Your mouse and keyboard** | Stay yours | Stay yours | Are the ones it moves |
 | **Keeps the app from your files** | Container, only mounted folders | Depends on the browser's sandbox | No |
 | **Screenshots and video** | Built in | Built in | Need other tools |
-| **Runs on** | Linux on x86_64 and arm64 | Linux, macOS, Windows | Any X11 session |
+| **Runs on** | Linux on x86_64, and arm64 from 0.5.0 | Linux, macOS, Windows | Any X11 session |
 
 ## Good to know
 
@@ -229,7 +231,7 @@ An installed deskbox includes the build files too. If the download fails, `up` p
 
 ## Platforms
 
-- **Linux on x86_64 and arm64.** The tests run on both for every change, on Ubuntu. The image has the same name on both, and Docker downloads the one for your processor. Your app has to be built for that processor too.
+- **Linux on x86_64, and arm64 from 0.5.0.** The tests run on both for every change, on Ubuntu. The image has the same name on both, and Docker downloads the one for your processor. Your app has to be built for that processor too.
 - **At least 4 CPUs.** Docker refuses to start a desktop on a machine with fewer.
 - **Rootless Docker** starts desktops, but there the user in the desktop is not you on the host: apps cannot write to `:rw` mounts, and cannot read folders that only you may read.
 - **macOS and Windows are not tested.** On macOS `view` cannot work as it is, because it uses socket options that only Linux has. deskbox itself needs a Unix system, so on Windows only WSL 2 is an option.

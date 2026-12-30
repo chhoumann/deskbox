@@ -510,7 +510,7 @@ class Pure(unittest.TestCase):
 
     def test_the_readme_names_this_version(self):
         readme = (FIXTURES.parent / "README.md").read_text()
-        named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
+        named = re.findall(r"(?:deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
         self.assertEqual(set(named), {deskbox.VERSION})
 
     def test_the_image_names_this_version(self):
