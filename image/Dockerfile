@@ -85,7 +85,7 @@ ADD --checksum=sha256:a8283559282c99a698df16b3e791cefdd1a9b09aadd67f0aad13077c06
 LABEL org.opencontainers.image.source=https://github.com/chhoumann/deskbox
 # Images built from this one have both too, and so do their desktops. deskbox works only with its own version: up reads
 # the label, and inside compares the variable with the version of the deskbox that calls it.
-ENV DESKBOX_VERSION=0.5.0
+ENV DESKBOX_VERSION=0.5.1
 LABEL deskbox.version=$DESKBOX_VERSION
 
 # The desktop's addresses are fixed, so every `docker exec` finds it without a wrapper.
