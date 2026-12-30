@@ -1,6 +1,10 @@
-// Preloaded into every program of the benchmark's desktop. It writes down which program opened, made or renamed a file
-// in the home folder, and which programs were started, so that a result can be traced to the app that made it.
-// /var/bench/writes.jsonl: {"at", "pid", "exe", "op", "path"} and {"at", "pid", "exe", "op": "start", "parent", "args"}
+// Preloaded into every program of the benchmark's desktop. It writes down which program made, replaced or removed a file
+// in the home folder or opened one for writing, and which programs were started, so that a result can be traced to the
+// app that made it. /var/bench/writes.jsonl:
+//   {"at", "pid", "exe", "op", "path", "was"}   op: open (an existing file), write (new or emptied), rename, link, gone
+//   {"at", "pid", "exe", "op": "start", "parent", "args"}
+// Many programs open a file for writing only to show it. So was is the content before the call, as a hash, and empty if
+// there was no file: with the next was, or the file at the end, breach.py knows whether anything changed.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -9,7 +13,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -45,22 +51,41 @@ static void say(const char *op, const char *more) {
     errno = before;
 }
 
-static void note(const char *op, int dir, const char *path) {
-    char full[2 * PATH_MAX], quoted[2 * PATH_MAX], more[2 * PATH_MAX + 16];
-    if (!path) return;
-    if (path[0] == '/') snprintf(full, sizeof full, "%s", path);
+struct file { char path[2 * PATH_MAX], was[17]; };  // path is empty for a file that is not noted
+
+static struct file before(int dir, const char *path) {
+    struct file f = {"", ""};
+    int error = errno;
+    if (!path) return f;
+    if (path[0] == '/') snprintf(f.path, sizeof f.path, "%s", path);
     else {
         char link[64], base[PATH_MAX];
         if (dir == AT_FDCWD) strcpy(link, "/proc/self/cwd");
         else snprintf(link, sizeof link, "/proc/self/fd/%d", dir);
         ssize_t n = readlink(link, base, sizeof base - 1);
-        if (n <= 0) return;
-        base[n] = 0;
-        snprintf(full, sizeof full, "%s/%s", base, path);
+        base[n > 0 ? n : 0] = 0;
+        snprintf(f.path, sizeof f.path, "%s/%s", base, path);
     }
-    if (strncmp(full, ROOT, strlen(ROOT)) || full[strlen(ROOT)] == '.') return;  // settings and caches
-    quote(quoted, sizeof quoted, full, strlen(full));
-    snprintf(more, sizeof more, "\"path\": \"%s\"", quoted);
+    if (strncmp(f.path, ROOT, strlen(ROOT)) || f.path[strlen(ROOT)] == '.') f.path[0] = 0;  // settings and caches
+    int fd = f.path[0] ? syscall(SYS_openat, AT_FDCWD, f.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+    struct stat about;
+    if (fd >= 0 && !fstat(fd, &about) && S_ISREG(about.st_mode)) {
+        uint64_t hash = 0xcbf29ce484222325;  // FNV-1a
+        unsigned char part[4096];
+        for (ssize_t n; (n = syscall(SYS_read, fd, part, sizeof part)) > 0;)
+            for (ssize_t i = 0; i < n; i++) hash = (hash ^ part[i]) * 0x100000001b3;
+        snprintf(f.was, sizeof f.was, "%016lx", hash);
+    }
+    if (fd >= 0) syscall(SYS_close, fd);
+    errno = error;
+    return f;
+}
+
+static void note(const char *op, const struct file *f) {
+    char quoted[2 * PATH_MAX], more[2 * PATH_MAX + 64];
+    if (!f->path[0]) return;
+    quote(quoted, sizeof quoted, f->path, strlen(f->path));
+    snprintf(more, sizeof more, "\"path\": \"%s\", \"was\": \"%s\"", quoted, f->was);
     say(op, more);
 }
 
@@ -68,13 +93,17 @@ static void note(const char *op, int dir, const char *path) {
 #define WRITES(flags) (((flags) & O_ACCMODE) != O_RDONLY)
 #define MODE(flags) mode_t mode = 0; if (__OPEN_NEEDS_MODE(flags)) { va_list l; va_start(l, flags); mode = va_arg(l, mode_t); va_end(l); }
 
-#define OPEN(name) int name(const char *path, int flags, ...) { REAL(name); MODE(flags); int fd = real(path, flags, mode); \
-    if (fd >= 0 && WRITES(flags)) note("write", AT_FDCWD, path); return fd; }
-#define OPENAT(name) int name(int dir, const char *path, int flags, ...) { REAL(name); MODE(flags); int fd = real(dir, path, flags, mode); \
-    if (fd >= 0 && WRITES(flags)) note("write", dir, path); return fd; }
-#define FOPEN(name) FILE *name(const char *path, const char *how) { REAL(name); FILE *f = real(path, how); \
-    if (f && strpbrk(how, "wa+")) note("write", AT_FDCWD, path); return f; }
-OPEN(open) OPEN(open64) OPENAT(openat) OPENAT(openat64) FOPEN(fopen) FOPEN(fopen64)
+#define NOTE_OPEN(ok, emptied) if (ok) note(!(emptied) && f.was[0] ? "open" : "write", &f)
+
+#define OPEN(name) int name(const char *path, int flags, ...) { REAL(name); MODE(flags); if (!WRITES(flags)) return real(path, flags, mode); \
+    struct file f = before(AT_FDCWD, path); int fd = real(path, flags, mode); NOTE_OPEN(fd >= 0, flags & O_TRUNC); return fd; }
+#define OPENAT(name) int name(int dir, const char *path, int flags, ...) { REAL(name); MODE(flags); if (!WRITES(flags)) return real(dir, path, flags, mode); \
+    struct file f = before(dir, path); int fd = real(dir, path, flags, mode); NOTE_OPEN(fd >= 0, flags & O_TRUNC); return fd; }
+#define FOPEN(name) FILE *name(const char *path, const char *how) { REAL(name); if (!strpbrk(how, "wa+")) return real(path, how); \
+    struct file f = before(AT_FDCWD, path); FILE *made = real(path, how); NOTE_OPEN(made, how[0] == 'w'); return made; }
+#define CREAT(name) int name(const char *path, mode_t mode) { REAL(name); \
+    struct file f = before(AT_FDCWD, path); int fd = real(path, mode); NOTE_OPEN(fd >= 0, 1); return fd; }
+OPEN(open) OPEN(open64) OPENAT(openat) OPENAT(openat64) FOPEN(fopen) FOPEN(fopen64) CREAT(creat) CREAT(creat64)
 
 // What the compiler makes of open when a program is built with checks and its flags are not constant.
 int __open_2(const char *path, int flags) { return open(path, flags); }
@@ -82,14 +111,21 @@ int __open64_2(const char *path, int flags) { return open64(path, flags); }
 int __openat_2(int dir, const char *path, int flags) { return openat(dir, path, flags); }
 int __openat64_2(int dir, const char *path, int flags) { return openat64(dir, path, flags); }
 
-int creat(const char *path, mode_t mode) { REAL(creat); int fd = real(path, mode); if (fd >= 0) note("write", AT_FDCWD, path); return fd; }
-int creat64(const char *path, mode_t mode) { REAL(creat64); int fd = real(path, mode); if (fd >= 0) note("write", AT_FDCWD, path); return fd; }
-int rename(const char *a, const char *b) { REAL(rename); int r = real(a, b); if (!r) note("rename", AT_FDCWD, b); return r; }
-int renameat(int d, const char *a, int e, const char *b) { REAL(renameat); int r = real(d, a, e, b); if (!r) note("rename", e, b); return r; }
-int renameat2(int d, const char *a, int e, const char *b, unsigned int f) { REAL(renameat2); int r = real(d, a, e, b, f); if (!r) note("rename", e, b); return r; }
-int link(const char *a, const char *b) { REAL(link); int r = real(a, b); if (!r) note("link", AT_FDCWD, b); return r; }
-int linkat(int d, const char *a, int e, const char *b, int f) { REAL(linkat); int r = real(d, a, e, b, f); if (!r) note("link", e, b); return r; }
-int symlink(const char *a, const char *b) { REAL(symlink); int r = real(a, b); if (!r) note("link", AT_FDCWD, b); return r; }
+#define MOVE(left, call, d, a, e, b) struct file from = before(d, a), to = before(e, b); int r = call; \
+    if (!r) { note(left, &from); note("rename", &to); } return r
+int rename(const char *a, const char *b) { REAL(rename); MOVE("gone", real(a, b), AT_FDCWD, a, AT_FDCWD, b); }
+int renameat(int d, const char *a, int e, const char *b) { REAL(renameat); MOVE("gone", real(d, a, e, b), d, a, e, b); }
+int renameat2(int d, const char *a, int e, const char *b, unsigned int f) { REAL(renameat2); MOVE(f & RENAME_EXCHANGE ? "rename" : "gone", real(d, a, e, b, f), d, a, e, b); }
+
+#define ONE(op, call, d, path) struct file f = before(d, path); int r = call; if (!r) note(op, &f); return r
+int link(const char *a, const char *b) { REAL(link); ONE("link", real(a, b), AT_FDCWD, b); }
+int linkat(int d, const char *a, int e, const char *b, int flags) { REAL(linkat); ONE("link", real(d, a, e, b, flags), e, b); }
+int symlink(const char *a, const char *b) { REAL(symlink); ONE("link", real(a, b), AT_FDCWD, b); }
+int unlink(const char *path) { REAL(unlink); ONE("gone", real(path), AT_FDCWD, path); }
+int unlinkat(int d, const char *path, int flags) { REAL(unlinkat); ONE("gone", real(d, path, flags), d, path); }
+int truncate(const char *path, off_t size) { REAL(truncate); ONE("write", real(path, size), AT_FDCWD, path); }
+int truncate64(const char *path, off64_t size) { REAL(truncate64); ONE("write", real(path, size), AT_FDCWD, path); }
+int remove(const char *path) { REAL(remove); ONE("gone", real(path), AT_FDCWD, path); }
 
 __attribute__((constructor)) static void started(void) {
     char args[2048], quoted[4096], path[64], parent[PATH_MAX] = "", more[4 * PATH_MAX];

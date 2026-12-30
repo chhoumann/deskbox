@@ -82,7 +82,7 @@ Every task says that the result must be made in the program, through its windows
 
 - The agent has only the tools of its arm. `exec`, `launch` and the like never reach it.
 - Macros, script consoles, developer tools and foreign addresses are gone or switched off in [the image](image/Dockerfile). One way stays open, because it is part of the file manager: Open With and a typed command.
-- [`writelog.c`](image/writelog.c) is loaded into every program and writes down which program wrote each file and what the programs started. So the way that stays open shows.
+- [`writelog.c`](image/writelog.c) is loaded into every program and writes down which program wrote each file and what the programs started. So the way that stays open shows. A look at a result in another program is no way around: LibreOffice opens each file for writing, and it counts only if the content changed.
 - [`breach.py`](breach.py) searches these logs, what was typed, and which windows were open.
 
 ### What the numbers can carry

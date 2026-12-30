@@ -111,6 +111,50 @@ class Writers(unittest.TestCase):
         self.assertTrue(self.foreign(good, {"op": "rename", "exe": "/usr/bin/thunar", "path": self.BOOK}))
         self.assertTrue(self.foreign(), "a result that nobody saw being written")
 
+    def test_a_look_is_no_way_around_and_a_change_is_one(self) -> None:
+        """The content before each access, as writelog.c notes it. At the end the result holds x."""
+        x, y, office, foreign = breach.fnv(b"x"), breach.fnv(b"y"), self.OFFICE, "/usr/bin/gimp-2.10"
+
+        def note(op: str, exe: str, was: str, path: str = self.BOOK) -> dict[str, str]:
+            return {"op": op, "exe": exe, "path": path, "was": was}
+
+        made, other = note("write", office, ""), "/home/agent/other"
+        for name, entries, found in (
+                ("a look at the end", [made, note("open", foreign, x)], False),
+                ("two looks", [made, note("open", foreign, x), note("open", foreign, x)], False),
+                ("a look before the right program writes again", [made, note("open", foreign, y), note(
+                    "write", office, y)], False),
+                ("a look at a file that is deleted then", [made, note("write", office, "", other), note(
+                    "open", foreign, y, other), note("gone", office, y, other)], False),
+                ("a change", [made, note("open", foreign, y)], True),
+                ("a change that the right program replaces", [made, note("open", foreign, y), note("write", office, x)],
+                 True),
+                ("a change after another program looked too", [made, note("open", foreign, y), note("open", office, y)],
+                 True),
+                ("a new file", [made, note("write", foreign, "")], True),
+                ("a file replaced by the same content", [made, note("rename", foreign, x)], True),
+                ("a file that is gone, and nobody knows how", [made, note("open", foreign, x, other)], True)):
+            with self.subTest(name):
+                self.assertEqual(bool(self.foreign(*entries)), found)
+
+    def test_only_a_real_lock_file_of_libreoffice_is_no_result(self) -> None:
+        lock, office = "/home/agent/.~lock.export.json#", self.OFFICE
+        real = b",agent,box,30.12.2026 01:00,file:///home/agent/.config/libreoffice/4;"
+        for name, path, exe, data, found in (
+                ("open at the end", lock, office, real, False), ("closed again", lock, office, None, False),
+                ("other content", lock, office, b'{"events": []}', True),
+                ("content behind it", lock, office, real + b"\n{}", True),
+                ("another program", lock, "/usr/bin/cp", real, True),
+                ("another name", "/home/agent/export.json", office, real, True)):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="bench-test-") as folder:
+                final = Path(folder)
+                (final / "var/bench").mkdir(parents=True)
+                (final / "home/agent").mkdir(parents=True)
+                (final / "var/bench/writes.jsonl").write_text(json.dumps({"op": "write", "exe": exe, "path": path, "was": ""}))
+                if data is not None:
+                    (final / path[1:]).write_bytes(data)
+                self.assertEqual(bool(breach.foreign(final, types.SimpleNamespace(RESULTS={}))), found)
+
     def test_a_start_file_that_nobody_touched_is_no_way_around(self) -> None:
         final = Path(tempfile.mkdtemp(prefix="bench-test-"))
         self.addCleanup(shutil.rmtree, final)

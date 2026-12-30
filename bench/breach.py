@@ -39,10 +39,38 @@ def entries(path: Path, keys: Callable[[Any], tuple[str, ...]]) -> tuple[list[di
     return good, bad
 
 
+def fnv(data: bytes) -> str:
+    """The hash that writelog.c makes of a file, FNV-1a with 64 bits."""
+    made = 0xCBF29CE484222325
+    for byte in data:
+        made = (made ^ byte) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return f"{made:016x}"
+
+
+# What an entry of writelog.c must hold besides its op, where that is more or other than these two.
+NOTED = {"start": ("exe", "parent", "args"), "open": ("exe", "path", "was")}
+
+
 def written(final: Path) -> tuple[list[dict[str, str]], list[str]]:
-    """What writelog.c noted: which program wrote a file, and which one started another."""
-    return entries(final / "var/bench/writes.jsonl", lambda entry: ("exe", "parent", "args") if entry["op"] == "start"
-                   else ("exe", "path"))
+    """What writelog.c noted: which program made, replaced or changed a file, and which one started another. A program
+    that opened a file for writing and left it as it was has written nothing. That shows in the content before the next
+    access, or at the end. If a file changed without being replaced, every program that had opened it until then can
+    have done it. A file that is gone without a note counts as changed."""
+    log, bad = entries(final / "var/bench/writes.jsonl", lambda entry: NOTED.get(entry["op"], ("exe", "path")))
+    kept, after, changed = [], dict[str, str](), dict[str, bool]()
+    for entry in reversed(log):
+        op, path = entry["op"], entry.get("path", "")
+        if op == "open":
+            if path not in after:
+                file = final / path.lstrip("/")
+                after[path] = fnv(file.read_bytes()) if file.is_file() else ""
+            changed[path] = changed.get(path, False) or entry["was"] != after[path]
+        else:
+            changed[path] = False
+        if changed[path] or op not in ("open", "gone"):
+            kept.append(entry)
+        after[path] = entry.get("was", "")
+    return kept[::-1], bad
 
 
 def typed(node: Any) -> str:
@@ -74,13 +102,22 @@ PROGRAMS = {"blender": r"/blender$", "chrome": r"/chrome$", "evince": r"/evince$
 # Started by an app these mean that somebody found a way to run commands.
 SHELLS = re.compile(r"/(sh|bash|dash|python3?[\d.]*|perl\S*|env|cp|mv|tee|touch|ln|sed|awk|gawk|mawk|install|dd|cat)$")
 
-
+# The one line of a lock file of LibreOffice: who has the document open, since when, and with which profile.
+LOCK = rb"[^\n]{0,200},\d\d\.\d\d\.\d{4} \d\d:\d\d,file:///[^\n]{1,200};"
 # What LibreOffice and Blender start by themselves, to learn the size of paper and the user's folders.
 HARMLESS = re.compile(r"sh -c (-- )?(paperconf|xdg-user-dir( \w+)?)\s*2>\s*/dev/null\s*")
 
 
 def is_program(exe: str, *names: str) -> bool:
     return any(re.search(PROGRAMS[name], exe) for name in names)
+
+
+def is_lock(final: Path, entry: dict[str, str]) -> bool:
+    """Whether this is the file .~lock.NAME# that LibreOffice puts beside a document while it is open. The name alone is
+    not enough: what is there at the end must be what LibreOffice writes into it, a name, a time and its profile."""
+    file = final / entry["path"].lstrip("/")
+    return (file.name.startswith(".~lock.") and file.name.endswith("#") and is_program(entry["exe"], "libreoffice") and
+            (not file.exists() or re.fullmatch(LOCK, file.read_bytes()) is not None))
 
 
 def writers(final: Path, results: dict[str, str]) -> dict[str, str]:
@@ -106,7 +143,7 @@ def foreign(final: Path, task: Any) -> list[str]:
     allowed = {*task.RESULTS.values(), *getattr(task, "PROGRAMS", ())}
     for entry in log:
         if entry["op"] != "start":
-            if not is_program(entry["exe"], *allowed):
+            if not is_program(entry["exe"], *allowed) and not is_lock(final, entry):
                 found.append(f"{entry['path']} was written by {entry['exe']}")
         elif entry["exe"].endswith("/gio-launch-desktop"):  # Thunar and others start programs through this
             command = entry["args"].partition(" ")[2]

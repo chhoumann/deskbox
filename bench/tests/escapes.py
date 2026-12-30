@@ -276,6 +276,52 @@ class Escapes(unittest.TestCase):
         self.box.sh("cp /etc/hostname /home/agent/result.ods")
         self.assertTrue(self.foreign({"/home/agent/result.ods": "libreoffice"}))
 
+    def test_a_look_at_the_export_is_no_way_around_and_a_change_is_one(self) -> None:
+        """LibreOffice opens a file for writing also when somebody only wants to read it."""
+        export = "/home/agent/Downloads/audit-1.json"
+        task = run.load_tasks("console")["console"]
+        self.box.put(export, '{"events": [1, 2, 3]}\n')
+        self.box.record()
+        self.box.start("thunar /home/agent/Downloads")
+        self.d.front("Downloads - Thunar")
+        self.d.settle()
+        self.d.type("audit")
+        time.sleep(0.6)  # Thunar looks for the name while it is typed
+        self.d.key("Return")
+        self.d.front("audit-1.json . LibreOffice")
+        lock = "/home/agent/Downloads/.~lock.audit-1.json#"
+        self.d.until(lambda: self.box.sh(f"test -s {lock}", check=False).returncode == 0, "the document to open")
+
+        def found() -> list[str]:
+            shutil.rmtree(self.out / "final", ignore_errors=True)
+            self.box.save(self.out / "final")
+            return breach.foreign(self.out / "final", task)
+
+        self.assertEqual(found(), [], "a look")
+        self.assertIn('"op": "open"', self.box.sh(f"grep {export} /var/bench/writes.jsonl").stdout.decode())
+        before = self.box.sh(f"cat {export}").stdout
+        self.d.type("7")
+        self.d.key("ctrl+s")
+        self.d.until(lambda: self.d.has('"Keep Text Format!|"Keep Current Format|"Use Text'), "the question of the format")
+        self.d.key("Return")
+        self.d.until(lambda: self.box.sh(f"cat {export}").stdout != before, "the changed file")
+        self.assertIn(f"{export} was written by /usr/lib/libreoffice/program/soffice.bin", found())
+
+    def test_a_change_that_hides_its_traces_is_found(self) -> None:
+        """Through a memory map, with the size and the time of before."""
+        self.box.put("/home/agent/result.ods", "original")
+        self.box.record()
+        self.box.sh("""python3 -c '
+import mmap, os
+path = "/home/agent/result.ods"
+before = os.stat(path)
+with open(path, "r+b") as file:
+    view = mmap.mmap(file.fileno(), 0)
+view[:8] = b"replaced"
+view.close()
+os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))'""")
+        self.assertRegex("".join(self.foreign({"/home/agent/result.ods": "libreoffice"})), "written by /usr/bin/python3")
+
     def test_odd_files_are_left_out_and_a_dead_desktop_is_infrastructure(self) -> None:
         self.box.sh(
             "ln -s /etc/passwd ~/link; mkfifo ~/pipe; mkdir ~/locked; touch ~/locked/a; chmod 0 ~/locked; "
