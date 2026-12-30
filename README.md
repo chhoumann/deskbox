@@ -218,11 +218,11 @@ Each version of deskbox uses the image with the same version. `up` takes `deskbo
 The image has the usual libraries for GTK, Qt, Electron and OpenGL apps, and git. For an app that needs more, build an image from these two lines and pass it with `up --image NAME`:
 
 ```dockerfile
-FROM ghcr.io/chhoumann/deskbox:0.5.0
+FROM ghcr.io/chhoumann/deskbox:0.5.1
 RUN apt-get update && apt-get install -y --no-install-recommends inkscape
 ```
 
-To build the deskbox image yourself, run `deskbox build`, which takes a few minutes. The program has all files that this needs, so it needs no checkout. Then use `FROM deskbox:0.5.0` in your own.
+To build the deskbox image yourself, run `deskbox build`, which takes a few minutes. The program has all files that this needs, so it needs no checkout. Then use `FROM deskbox:0.5.1` in your own.
 
 After each update of deskbox, build your own images again from the new version. `up` refuses an image of another version.
 
