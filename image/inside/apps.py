@@ -1,5 +1,6 @@
 """Tools that start programs and choose windows."""
 import os
+import select
 import shlex
 import subprocess
 import time
@@ -10,6 +11,7 @@ import driver
 from answer import Problem
 
 LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
+PIPE_BYTES = 1 << 20  # the most that Linux lets a pipe hold for a program without privileges
 
 
 def session_of(pid: int) -> int:
@@ -63,11 +65,24 @@ def launch(command: list[str]) -> str:
 
 
 def run(command: list[str]) -> str:
-    done = subprocess.run(["sh", "-c", 'exec "$@"', "sh", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT)
-    said = done.stdout.decode(errors="replace").rstrip("\n")
-    if done.returncode:
-        raise Problem(f"{said}\n(exit code {exit_code(done.returncode)})".lstrip("\n"))
+    """Waits for the command itself, and not for programs that it leaves running, such as a server or xclip. These can
+    hold its output open. A file would not end that way either, but `>/dev/stderr` in a command would empty it."""
+    child = subprocess.Popen(["sh", "-c", 'exec "$@"', "sh", *command], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, process_group=0)
+    assert child.stdout
+    pipe, ended, output = child.stdout.fileno(), os.pidfd_open(child.pid), bytearray()
+    is_open, over = True, False
+    while is_open and not over:
+        over = ended in select.select([pipe, ended], [], [])[0]
+        if select.select([pipe], [], [], 0)[0]:  # after the end this is all that the command still had to say
+            part = os.read(pipe, PIPE_BYTES)
+            output += part
+            is_open = bool(part)
+    if is_open:  # somebody has to go on reading, or what still runs would end or stop at its next word
+        subprocess.Popen(["cat"], stdin=child.stdout, stdout=subprocess.DEVNULL, start_new_session=True)
+    code, said = child.wait(), output.decode(errors="replace").rstrip("\n")
+    if code:
+        raise Problem(f"{said}\n(exit code {exit_code(code)})".lstrip("\n"))
     return said
 
 

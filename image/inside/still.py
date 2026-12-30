@@ -96,7 +96,7 @@ def worked() -> float:
     ticks = 0
     for stat in Path("/proc").glob("[0-9]*/stat"):
         with contextlib.suppress(OSError):  # it has ended
-            name, _, numbers = stat.read_text().partition("(")[2].rpartition(") ")
+            name, _, numbers = stat.read_text(errors="replace").partition("(")[2].rpartition(") ")
             if stat.parent.name not in ours and name not in ("Xvfb", "x11vnc"):
                 ticks += sum(map(int, numbers.split()[11:15]))
     return ticks / os.sysconf("SC_CLK_TCK")

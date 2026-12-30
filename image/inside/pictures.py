@@ -5,13 +5,12 @@ import zlib
 from pathlib import Path
 
 import x11
-from answer import Answer
+from answer import SEEN, Answer
 from x11 import HEIGHT, WIDTH
 
 PARTS = 3  # pictures of one screen at most, for example a control, what it changed and a status line
 MARGIN = 28  # pixels around a change: models read pictures in squares of 28, and a changed digit alone says little
 TILE = 16  # pixels, less than MARGIN: comparing finer would hardly make the pictures smaller
-SEEN = Path("/dev/shm")  # keeps the last screen that each client saw
 REACTION = 0.1  # seconds for an app to draw its answer to an input. Most show one after 0.05
 
 Box = tuple[int, int, int, int]  # left, top, right, bottom
@@ -81,7 +80,7 @@ def changes(client: str, screen: bytes, full: bool = False) -> tuple[str, list[b
     screen, and an agent pays for every picture. Without a name, a client gets no pictures."""
     if not client:
         return "", []
-    seen = SEEN / f"seen-{client}"
+    seen = Path(SEEN + client)
     old = seen.read_bytes() if seen.exists() and not full else b""
     seen.write_bytes(screen)
     if not old:
