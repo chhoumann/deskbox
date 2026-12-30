@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>web fields</title>
+<style>
+  input, textarea, div { display: block; box-sizing: border-box; width: 400px; height: 40px; margin: 0 0 20px; border: 1px solid }
+  textarea { height: 100px }
+</style>
+<input value="old text">
+<input type="password" value="hunter2">
+<textarea>old
+lines</textarea>
+<input maxlength="3" value="abc">
+<input readonly value="fixed">
+<input type="password" value="abc" maxlength="3">
+<input type="password" value="abc" oninput="this.value = 'abc'">
+<div contenteditable><p>old</p><p>blocks</p></div>

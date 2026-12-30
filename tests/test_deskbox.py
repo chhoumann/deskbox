@@ -1,4 +1,5 @@
-"""Runs against real desktops, and removes only those it started. Needs Docker and the image.
+"""Runs the program that `go build` made against real desktops, and removes only those it started. Needs Docker and the
+image that `./deskbox build` makes.
 
     python3 -m tests.side_by_side                          the classes side by side, about two minutes
     python3 -m unittest -v tests/test_deskbox.py           one class after the other, about four minutes
@@ -7,14 +8,13 @@
 
 import base64
 import contextlib
-import importlib.machinery
-import importlib.util
-import io
 import json
 import os
 import queue
 import re
+import resource
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -28,14 +28,26 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-CLI = Path(__file__).resolve().parent.parent / "deskbox"
-loader = importlib.machinery.SourceFileLoader("deskbox", str(CLI))
-deskbox = importlib.util.module_from_spec(importlib.util.spec_from_loader("deskbox", loader))
-sys.dont_write_bytecode = True
-loader.exec_module(deskbox)
-
-
 FIXTURES = Path(__file__).resolve().parent
+ROOT = FIXTURES.parent
+CLI = ROOT / "deskbox"
+VERSION = subprocess.check_output([CLI, "--version"], text=True).strip()
+IMAGE = f"deskbox:{VERSION}"
+# What runs in the desktop. Its modules load without an X server, so tests can call them here.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "image/inside"))
+import act  # noqa: E402
+import answer  # noqa: E402
+import controls  # noqa: E402
+import driver  # noqa: E402
+import hands  # noqa: E402
+import pictures  # noqa: E402
+import script  # noqa: E402
+import see  # noqa: E402
+import still  # noqa: E402
+import x11  # noqa: E402
+
+
 os.environ.pop("DESKBOX_VIEW_ADDRESS", None)  # one test sets it
 
 
@@ -45,8 +57,25 @@ def run(*args: str, ok: bool = True) -> str:
     return (done.stdout + done.stderr).strip()
 
 
+def docker(*args: str) -> str:
+    return subprocess.check_output(["docker", *args], text=True)
+
+
+def leased(image: str, seconds: int) -> str:
+    """Starts a desktop as `up` does, but one that ends sooner or has another image."""
+    desktop = os.urandom(3).hex()
+    docker("run", "--rm", "-d", "--init", "--name", f"deskbox-{desktop}", "--label", "deskbox", "--network", "none",
+           image, "lease", str(seconds))
+    docker("exec", f"deskbox-{desktop}", "sh", "-c", "until [ -e /tmp/ready ]; do sleep 0.1; done")
+    return desktop
+
+
+def changed(old: bytes, new: bytes) -> list[tuple[int, int, int, int]]:
+    return pictures.around(pictures.tiles(old, new))
+
+
 def exists(desktop: str) -> bool:
-    return bool(deskbox.docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
+    return bool(docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
 
 
 def gone_within(desktop: str, seconds: float) -> bool:
@@ -61,8 +90,8 @@ def gone_within(desktop: str, seconds: float) -> bool:
 class Client:
     """A minimal MCP client."""
 
-    def __init__(self):
-        self.process = subprocess.Popen([str(CLI), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def __init__(self, cli: Path | str = CLI):
+        self.process = subprocess.Popen([str(cli), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.id = 0
         self.lines: queue.Queue[bytes] = queue.Queue()
         self.reader = threading.Thread(target=self.read)
@@ -116,6 +145,11 @@ class Client:
 class Pure(unittest.TestCase):
     """No desktop needed. The trees are ones that Cua Driver really returned, shortened."""
 
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.helpers = Path(folder.name, "helpers")
+
     def answer(self, title, bounds, *rows, **more):
         """Rows are (indent, index or None, role, label, frame, index of the parent, {other fields}), as the driver
         reports them. Its markdown has the texts as they are."""
@@ -139,28 +173,28 @@ class Pure(unittest.TestCase):
         state = self.answer("Open folder as vault", (78, 20, 1124, 775),
                             (0, 0, "frame", "Obsidian", (240, 75, 800, 650), None),
                             (2, 1, "push button", "Open", (755, 469, 98, 28), 0))
-        self.assertEqual(deskbox.rows(state, []), [])
+        self.assertEqual(controls.rows(state, []), [])
 
     def test_only_the_chosen_window_of_an_app_is_shown(self):
         state = self.answer("Pop-out", (0, 0, 1000, 700), (0, 0, "frame", "Main", (0, 0, 1000, 700), None),
                             (2, 1, "push button", "Behind", (10, 10, 20, 20), 0),
                             (0, 2, "frame", "Pop-out", (0, 0, 1000, 700), None),
                             (2, 3, "push button", "Front", (100, 50, 20, 20), 2))
-        self.assertEqual(deskbox.rows(state, []),
+        self.assertEqual(controls.rows(state, []),
                          [('frame "Pop-out"', "@ 500 350"), (' push button "Front"', "@ 110 60")])
 
     def test_a_window_without_a_name_shows_its_controls(self):
         """A GTK 3 window that never set a title. The driver leaves out its row."""
         state = self.answer("widgets", (0, 0, 800, 600), (4, 0, "push button", "Close", (700, 10, 30, 30), None),
                             (6, None, "label", "Volume", (10, 100, 50, 20), None))
-        self.assertEqual(deskbox.rows(state, []),
+        self.assertEqual(controls.rows(state, []),
                          [('  push button "Close"', "@ 715 25"), ('   label = "Volume"', "@ 35 110")])
 
     def test_labels_with_line_breaks_and_controls_out_of_view(self):
         state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
                             (2, 1, "push button", "two\nlines", (10, 10, 20, 20), 0),
                             (2, 2, "link", "far below", (10, 900, 20, 20), 0))
-        self.assertEqual(deskbox.rows(state, [])[1:],
+        self.assertEqual(controls.rows(state, [])[1:],
                          [(' push button "two lines"', "@ 20 20"), (' link "far below"', "")])
 
     def test_text_that_looks_like_rows_changes_no_other_row(self):
@@ -182,8 +216,8 @@ class Pure(unittest.TestCase):
                     fields = {"label": "Notes", field: text}
                     state = self.answer("App", (0, 0, 800, 600), (0, 0, "frame", "App", (0, 0, 800, 600), None),
                                         (4, 1, "entry", fields.pop("label"), (20, 20, 200, 100), 0, fields), *after)
-                    self.assertEqual(deskbox.rows(state, [])[2:], expected, name)
-                    self.assertEqual(deskbox.rows(state, [])[1][1], "@ 120 70")
+                    self.assertEqual(controls.rows(state, [])[2:], expected, name)
+                    self.assertEqual(controls.rows(state, [])[1][1], "@ 120 70")
 
     def test_controls_behind_the_last_listed_text_keep_their_points(self):
         """The driver lists at most 500 texts apart from the controls, while its markdown has them all."""
@@ -193,9 +227,9 @@ class Pure(unittest.TestCase):
                             (2, 1, "push button", "Save", (10, 70, 20, 20), 0))
         state["observations"].pop()
         window = {"window_id": 1, "pid": 1, "title": "App", "is_on_screen": True}
-        with mock.patch.object(deskbox, "windows_of", lambda desktop: [window]), \
-                mock.patch.object(deskbox, "cua", lambda *_, **__: {**state, "observations_truncated": True}):
-            _, _, found, note = deskbox.look("d", 0)
+        with mock.patch.object(driver, "windows", lambda: [window]), \
+                mock.patch.object(driver, "call", lambda *_, **__: {**state, "observations_truncated": True}):
+            _, _, found, note = controls.look(0)
         self.assertEqual(found[1:], [(' label = "listed"', "@ 20 20"), (' push button "Save"', "@ 20 80")])
         self.assertIn("Only the first 500 plain texts", note)
 
@@ -203,8 +237,8 @@ class Pure(unittest.TestCase):
         """The rows of a window with these answers for its popups, and the popups that were read."""
         window["popups"] = [{"window_id": i, "bounds": popup["window_bounds"]} for i, popup in enumerate(popups)]
         read = mock.Mock(side_effect=lambda window_id: {**popups[window_id], "popup": True})
-        states, boxes = deskbox.with_popups(window, read)
-        return ([(text.strip(), place) for state in states for text, place in deskbox.rows(state, [], boxes)],
+        states, boxes = controls.with_popups(window, read)
+        return ([(text.strip(), place) for state in states for text, place in controls.rows(state, [], boxes)],
                 [call.kwargs["window_id"] for call in read.call_args_list])
 
     def test_a_row_indented_below_a_menu_is_not_its_entry(self):
@@ -288,8 +322,8 @@ class Pure(unittest.TestCase):
         window = self.answer("App", (0, 0, 800, 600), (0, None, "frame", "App", (0, 0, 800, 600), None))
         window["popups"] = [{"window_id": 1, "bounds": {"x": 90, "y": 90, "width": 100, "height": 50}}]
         for read in (mock.Mock(return_value={"popup": True, "elements": [], "tree_markdown": ""}),
-                     mock.Mock(side_effect=deskbox.Problem("Window target pid 1, window_id 1 is stale"))):
-            self.assertEqual(deskbox.with_popups(window, read), ([window], []))
+                     mock.Mock(side_effect=answer.Problem("Window target pid 1, window_id 1 is stale"))):
+            self.assertEqual(controls.with_popups(window, read), ([window], []))
             read.assert_called_once_with(window_id=1)
 
     def test_an_open_menu_belongs_to_the_front_window_of_its_app(self):
@@ -302,7 +336,7 @@ class Pure(unittest.TestCase):
         box = (202, 401, 157, 83)
         menu = self.answer("app", box, (4, 0, "menu item", "Copy", (202, 405, 157, 25), None), popup=True)
 
-        def cua(desktop, tool, window_id, **_):
+        def cua(tool, window_id, **_):
             read.append(window_id)
             if window_id == 9:
                 return menu
@@ -310,30 +344,30 @@ class Pure(unittest.TestCase):
             return self.answer(title, (x, 170, 300, 250), (0, None, "frame", title, (x, 150, 300, 275), None),
                                popups=[{"window_id": 9, "bounds": menu["window_bounds"]}])
 
-        with mock.patch.object(deskbox, "cua", cua), mock.patch.object(deskbox, "windows_of", lambda desktop: windows):
+        with mock.patch.object(driver, "call", cua), mock.patch.object(driver, "windows", lambda: windows):
             for number, expected in ((1, [1, 9]), (2, [2]), (3, [3])):
                 read = []
-                texts = [text.strip() for text, _ in deskbox.look("d", number)[2]]
+                texts = [text.strip() for text, _ in controls.look(number)[2]]
                 self.assertEqual('menu item "Copy"' in texts, number == 1, f"{windows[number]['title']}: {texts}")
                 self.assertEqual(read, expected)
 
     def listed_for_each(self, windows, described, answer, keyboard=0):
         """The buttons that look lists for each window of an app, front first. Windows are (title, x, y, width,
-        height), answer gives the driver's rows for one of them, described is what toplevels prints, and keyboard is
+        height), answer gives the driver's rows for one of them, described is what accessible.py prints, and keyboard is
         the window that has it."""
         windows = [{"window_id": 0x600003 + number, "pid": 7, "is_on_screen": True,
                     **dict(zip(("title", "x", "y", "width", "height"), window))}
                    for number, window in enumerate(windows)]
-        seen = f"_NET_ACTIVE_WINDOW(WINDOW): window id # {0x600003 + keyboard:#x}\n{json.dumps(described)}\n"
 
-        def cua(desktop, tool, window_id, **_):
+        def cua(tool, window_id, **_):
             title, *bounds = [windows[window_id - 0x600003][key] for key in ("title", "x", "y", "width", "height")]
             return self.answer(title, bounds, *answer(window_id - 0x600003), window_id=window_id)
 
-        with mock.patch.object(deskbox, "windows_of", lambda desktop: windows), \
-                mock.patch.object(deskbox, "cua", cua), \
-                mock.patch.object(deskbox, "inside", lambda *command: seen.encode()):
-            return [re.findall(r'push button "(.*?)"', str(deskbox.look("d", window["window_id"])[2]))
+        with mock.patch.object(driver, "windows", lambda: windows), \
+                mock.patch.object(driver, "call", cua), \
+                mock.patch.object(driver, "with_keyboard", lambda: 0x600003 + keyboard), \
+                mock.patch.object(controls, "accessible", lambda pid: json.loads(json.dumps(described))):
+            return [re.findall(r'push button "(.*?)"', str(controls.look(window["window_id"])[2]))
                     for window in windows]
 
     def test_rows_go_to_the_window_that_the_app_describes_there(self):
@@ -406,7 +440,7 @@ class Pure(unittest.TestCase):
                  [["", (300, 200, 502, 325), False], ["", (300, 200, 502, 325), True]], button),
                 ("one without a name, whose rows follow those of another", ("app.py", "Doc"), (front, near),
                  [["Doc", (320, 220, 502, 325), False], ["", (300, 200, 502, 325), True]], [doc, *button]),
-                ("a busy app gave toplevels no answer", ("app.py", "app.py"), (front, near), [], button),
+                ("a busy app gave no answer", ("app.py", "app.py"), (front, near), [], button),
                 ("the same next to one with a title", ("app.py", "Doc"), (front, near), [], [doc, *button]),
                 ("the app calls it like the other one", ("Two", "Doc"), (near, near),
                  [["Doc", doc[4], False]], [doc, *button])):
@@ -437,21 +471,21 @@ class Pure(unittest.TestCase):
         self.assertEqual(self.seen(window, popup), ([('push button "Save"', "@ 140 115")], [0]))
 
     def screen(self, *points):
-        pixels = bytearray(1280 * 800 * 3)
+        pixels = bytearray(1280 * 800 * 4)
         for x, y in points:
-            pixels[(y * 1280 + x) * 3 + 2] = 1  # blue alone
+            pixels[(y * 1280 + x) * 4] = 1  # blue alone
         return bytes(pixels)
 
     def test_changes_far_apart_get_a_box_each_and_near_ones_share_one(self):
         old = self.screen()
-        self.assertEqual(deskbox.changed(old, old), [])
-        self.assertEqual(deskbox.changed(old, self.screen((100, 50), (1279, 799))),
+        self.assertEqual(changed(old, old), [])
+        self.assertEqual(changed(old, self.screen((100, 50), (1279, 799))),
                          [(68, 20, 140, 92), (1236, 756, 1280, 800)])
-        self.assertEqual(deskbox.changed(old, self.screen((100, 104), (150, 104))), [(68, 68, 188, 140)])
+        self.assertEqual(changed(old, self.screen((100, 104), (150, 104))), [(68, 68, 188, 140)])
 
     def test_every_change_is_in_one_of_at_most_three_boxes(self):
         points = [(40, 40), (640, 60), (1200, 80), (50, 700), (700, 720)]
-        boxes = deskbox.changed(self.screen(), self.screen(*points))
+        boxes = changed(self.screen(), self.screen(*points))
         self.assertEqual(len(boxes), 3)
         for x, y in points:
             self.assertTrue(any(left <= x < right and top <= y < bottom for left, top, right, bottom in boxes))
@@ -460,10 +494,11 @@ class Pure(unittest.TestCase):
         old = self.screen()
         half, most = self.screen(*((x, 799) for x in range(1280))), self.screen(*((x, y) for x in range(0, 1280, 40)
                                                                                  for y in range(300, 800, 40)))
-        with mock.patch.dict(deskbox.last_screens, {"d": old}), mock.patch.object(deskbox, "picture", lambda *a: a):
-            self.assertEqual(deskbox.news("d", half, False)[1], [(half, 0, 756, 1280, 800)])
-            deskbox.last_screens["d"] = old
-            self.assertEqual(deskbox.news("d", most, False), ("", [(most,)]))
+        with mock.patch.object(pictures, "picture", lambda *a: a), tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(pictures, "SEEN", f"{folder}/"):
+            for screen, shown in ((old, (old,)), (half, (half, 0, 756, 1280, 800)), (old, (old, 0, 756, 1280, 800)),
+                                  (most, (most,))):
+                self.assertEqual(pictures.changes("client", screen)[1], [shown])
 
     def test_a_canvas_is_listed_with_the_end_of_its_text(self):
         drawn = " ".join(str(n) for n in range(1000)) + " Saved: page 7"
@@ -471,127 +506,183 @@ class Pure(unittest.TestCase):
                             (2, 1, "canvas", drawn, (10, 10, 700, 500), 0),
                             (2, 2, "section", drawn, (10, 520, 20, 20), 0))
         window = {"window_id": 1, "title": "App", "width": 800, "height": 600, "x": 0, "y": 0, "is_on_screen": True}
-        found = deskbox.rows(state, [])
-        with mock.patch.object(deskbox, "look", lambda desktop, chosen: ([window], window, found, "")), \
-                mock.patch.object(deskbox, "screenshot", lambda desktop: bytes(1280 * 800 * 3)):
-            canvas, section = deskbox.see("d")[0].splitlines()[4:6]
+        found = controls.rows(state, [])
+        with mock.patch.object(controls, "look", lambda chosen: ([window], window, found, "")), \
+                mock.patch.object(x11, "screen", lambda: bytes(1280 * 800 * 4)):
+            canvas, section = see.see().text.splitlines()[4:6]
             self.assertRegex(canvas, r'^ canvas "\.\.\..{200}"  @ 360 260$')
             self.assertIn('Saved: page 7"', canvas)
             self.assertIn(drawn, section, "only the text of a canvas is cut")
-            self.assertIn(drawn, deskbox.see("d", find="canvas")[0], "find shows it all")
-            self.assertNotIn("did not appear", deskbox.see("d", wait="0 1 2 3", wait_seconds=0)[0])
-
-    def test_mounts_that_would_expose_the_host_are_refused(self):
-        real_home = Path.home()
-        with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "link").symlink_to("/proc")
-            os.environ["HOME"], before = folder, os.environ["HOME"]
-            self.addCleanup(os.environ.__setitem__, "HOME", before)
-            for path in ("", ":rw", "//proc", "/proc", "/proc/1", "/sys", "/dev/shm", "/run", "/var/run/docker.sock",
-                         "/tmp", "/", "/home", str(real_home), f"{folder}/link", f"{folder}/link/self",
-                         f"{real_home}/../{real_home.name}"):
-                with self.subTest(path), self.assertRaisesRegex(deskbox.Problem, "refused|no such file"):
-                    deskbox.mount_option(path)
-            for path in ("/etc", "//etc"):
-                with self.subTest(path), self.assertRaisesRegex(deskbox.Problem, "would hide the desktop's own /etc"):
-                    deskbox.mount_option(path)
-            with self.assertRaisesRegex(deskbox.Problem, "no such file"):
-                deskbox.mount_option("~nosuchuser/x")
-            self.assertIn(folder, deskbox.mount_option(folder))
+            self.assertIn(drawn, see.see(find="canvas").text, "find shows it all")
+            self.assertNotIn("did not appear", see.see(wait="0 1 2 3", wait_seconds=0).text)
 
     def test_the_readme_names_this_version(self):
-        readme = (FIXTURES.parent / "README.md").read_text()
-        named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
-        self.assertEqual(set(named), {deskbox.VERSION})
+        readme = (ROOT / "README.md").read_text()
+        named = re.findall(r"deskbox:(\d+\.\d+\.\d+)", readme)
+        self.assertEqual(set(named), {VERSION})
 
-    def test_the_image_names_this_version(self):
-        dockerfile = (CLI.resolve().parent / "image/Dockerfile").read_text()
-        self.assertEqual(re.findall(r"^ENV DESKBOX_VERSION=(.*)$", dockerfile, re.M), [deskbox.VERSION])
+    def test_the_help_names_the_limits_of_the_image(self):
+        """The help is on the host, and what it describes is not."""
+        client = Client()
+        self.addCleanup(client.close)
+        client.send("tools/list")
+        tools = {tool["name"]: tool for tool in client.reply()["result"]["tools"]}
 
-    def resolve_image(self, *present: str, online: bool = False) -> tuple[str, list[str]]:
-        """The image that up uses when Docker has these, and what it pulled."""
-        pulled = []
+        def about(name):
+            return " ".join(entry.get("description", "") for entry in tools[name]["inputSchema"]["properties"].values())
 
-        def docker(command, *args):
-            if command == "images":
-                return b"id" if args[-1] in present else b""
-            pulled.append(args[-1])
-            if not online:
-                raise deskbox.Problem("denied")
-            return b""
+        self.assertIn(f"At most {act.HOLD_MS}", about("key"))
+        self.assertIn(f"at most {answer.LONGEST}", about("script"))
+        self.assertIn(f"{still.QUIET * 1000:g} if not given", about("see"))
+        self.assertIn(f"{still.SECONDS} with still", about("see"))
+        self.assertIn(f"still(quiet={still.QUIET}, seconds={still.SECONDS})", tools["script"]["description"])
+        listed = re.search(r"The only\s+built-ins are ([^.]+)\.", tools["script"]["description"])[1]
+        self.assertEqual(sorted(re.findall(r"\w+", listed.replace(" and ", ", "))), sorted([*script.BUILTINS, "print"]))
 
-        with mock.patch.object(deskbox, "docker", docker), contextlib.redirect_stderr(io.StringIO()):
-            return deskbox.default_image(), pulled
+    def docker_that(self, script: str) -> dict[str, str]:
+        """An environment in which this shell script stands in for docker."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shim = Path(folder.name, "docker")
+        shim.write_text(f"#!/bin/sh\n{script}\n")
+        shim.chmod(0o755)
+        return {**os.environ, "PATH": f"{folder.name}:{os.environ['PATH']}"}
 
-    def test_a_locally_built_image_is_used_before_the_published_one(self):
-        built, published = deskbox.IMAGES
-        self.assertEqual(self.resolve_image(built, published), (built, []))
-        self.assertEqual(self.resolve_image(published), (published, []))
-        self.assertEqual(self.resolve_image(online=True), (published, [published]))
-        with self.assertRaisesRegex(deskbox.Problem, "denied\nBuild it on this host") as failed:
-            self.resolve_image()
-        folder = shlex.split(str(failed.exception))[-1]
-        self.assertTrue(Path(folder, "Dockerfile").is_file(), "the error must name a folder that can be built")
+    def test_an_output_that_cannot_be_written_is_an_error(self):
+        for command in ("list",), ("--version",), ("--help",), ("see", "--help"):
+            with self.subTest(command), open("/dev/full", "w") as full:
+                done = subprocess.run([CLI, *command], stdout=full, stderr=subprocess.PIPE, text=True,
+                                      env=self.docker_that("echo deskbox-a 1"))
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("no space left on device", done.stderr)
 
+    def test_the_exit_code_tells_wrong_usage_from_failure(self):
+        env = self.docker_that("exit 1")
+        for command, code in ((), 2), (("nosuch",), 2), (("click", "x", "5"), 2), (("see", "x", "--nosuch"), 2), \
+                (("list",), 1), (("click", "x", "5", "5"), 1), (("--help",), 0):
+            with self.subTest(command):
+                self.assertEqual(subprocess.run([CLI, *command], capture_output=True, env=env).returncode, code)
+
+    def test_a_client_that_closed_the_error_output_keeps_its_server(self):
+        """The server says there that it downloads the image."""
+        server = subprocess.Popen([CLI, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env=self.docker_that('[ "$1" = images ] || exit 1'))
+        self.addCleanup(server.communicate)
+        server.stderr.close()
+        server.stdin.write(b'{"id": 1, "method": "tools/call", "params": {"name": "up"}}\n')
+        server.stdin.flush()
+        self.assertIn(b"Could not download", server.stdout.readline(), "the server ended")
+
+    def test_a_bridge_that_takes_no_more_viewers_ends(self):
+        """Then the next `view` starts another one. Here it runs out of files."""
+        env = self.docker_that('[ "$1" = wait ] && touch "$0-waits"\nexec sleep 60')
+        bridge = subprocess.Popen([CLI, "bridge", "x", "127.0.0.1", "0"], stdout=subprocess.PIPE, env=env,
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (24, 24)))
+        self.addCleanup(bridge.communicate)
+        self.addCleanup(bridge.kill)
+        port, viewers = int(bridge.stdout.readline()), []
+        while not Path(shutil.which("docker", path=env["PATH"]) + "-waits").exists():
+            time.sleep(0.01)  # else `docker wait` can be what runs out of files, which ends the bridge too
+        deadline = time.monotonic() + 5
+        while bridge.poll() is None and time.monotonic() < deadline:  # some are let go again, so no number is enough
+            with contextlib.suppress(OSError):
+                viewers.append(socket.create_connection(("127.0.0.1", port), timeout=0.2))
+        for viewer in viewers:
+            viewer.close()
+        self.assertIsNotNone(bridge.poll(), "it still listens")
 
     def test_a_script_reaches_nothing_but_its_functions(self):
         for code in ("import os", "().__class__", "'{0.__class__}'.format(1)", "str.format('{0}', 1)", "__builtins__",
                      "(x for x in []).gi_frame", "click.__globals__", "class A: pass", "try: pass\nexcept: pass",
                      "with a: pass", "def f(): yield 1", "def __builtins__(): pass",
                      "match 1:\n case int(real=x): pass", "print(1"):
-            with self.assertRaisesRegex(deskbox.Problem, "Line 1.*Nothing was sent|Line 2.*Nothing was sent", msg=code):
-                deskbox.compiled(code)
-        self.assertNotIn("open", deskbox.BUILTINS)
-        self.assertNotIn("getattr", deskbox.BUILTINS)
-        deskbox.compiled("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
+            with self.assertRaisesRegex(answer.Problem, "Line 1.*Nothing was sent|Line 2.*Nothing was sent", msg=code):
+                script.parsed(code)
+        self.assertNotIn("open", script.BUILTINS)
+        self.assertNotIn("getattr", script.BUILTINS)
+        script.parsed("a = [math.sqrt(x) for x in range(3)]\na.append(f'{a[0]:.2f}')")
 
-    def said(self, code: str, controls: list[tuple[str, str]] = []) -> tuple[bool, str]:
+    def said(self, code: str, found: list[tuple[str, str]] = []) -> tuple[bool, str]:
         """Runs a script without a desktop. Returns whether it ended well, and all that it would send back."""
 
-        class Hands(deskbox.Hands):
-            def __init__(self):
-                self._sent, self._keys = [], mock.Mock()
-                self._keys.press.side_effect = lambda keys, hold: sys.exit(f"Unknown key: {keys[0]}")
-
-            def _release(self):
-                pass
-
-        out = io.StringIO()
-        with (mock.patch.object(deskbox, "Hands", Hands), mock.patch.object(deskbox, "windows_of", return_value=[]),
-              mock.patch.object(deskbox, "look", return_value=([], None, controls, "")),
-              contextlib.redirect_stdout(out)):
+        with (mock.patch.multiple(x11, remember=mock.DEFAULT, motion=mock.DEFAULT, button=mock.DEFAULT),
+              mock.patch.object(x11, "keysym_of", return_value=0), mock.patch.object(driver, "windows", lambda: []),
+              mock.patch.object(controls, "look", return_value=([], None, found, "")),
+              mock.patch.object(script, "HELPERS", self.helpers)):
             try:
-                deskbox.run_script(code, 20)
-            except SystemExit as stopped:
-                return False, f"{stopped}{out.getvalue()}"
-        return True, out.getvalue()
+                return True, script.run(code, 20)
+            except answer.Problem as stopped:
+                return False, str(stopped)
+
+    def test_a_refused_script_is_told_all_its_problems_at_once(self):
+        self.said("def kept(): return 1")
+        ok, text = self.said("""\
+import os, sys
+rows = [kept(), len(os.listdir('/'))]
+def show(row, *more, last=None):
+    for item in more: print(chr(row), item, last, sep='')
+for line in open('notes').read(): show(line)
+try: print(type(rows))
+except KeyError as error: print(repr(error))
+open('notes').read()""")
+        self.assertFalse(ok)
+        first, *rest = text.removesuffix(" Nothing was sent.").splitlines()
+        self.assertEqual(first, "Line 1: import is not available in scripts.")
+        self.assertEqual(rest[0], "Line 2: .listdir is not available in scripts.")
+        self.assertEqual(rest[1], "Line 4: chr is not available in scripts.")
+        self.assertEqual(sorted(rest[2:4]), ["Line 5: .read is not available in scripts.",
+                                             "Line 5: open is not available in scripts."])
+        self.assertEqual(sorted(rest[4:]), [
+            "Line 6: In a script, type(text) types a text into the app and returns nothing. To see what a value is, "
+            "print it.",
+            "Line 6: try is not available in scripts.",
+            "Line 7: KeyError is not available in scripts.",
+            "Line 7: repr is not available in scripts."])
+
+    def test_a_name_that_does_not_exist_stops_a_script_only_where_it_is_used(self):
+        self.assertEqual(self.said("def later(): return nosuch()\nif False: open('a')\nprint(1)"), (True, "1"))
 
     def test_a_point_is_a_pair_or_a_thing_found(self):
-        self.assertEqual(deskbox.spot((3, 4.5)), (3, 4.5))
-        self.assertEqual(deskbox.spot({"text": "OK", "x": 3, "y": 4}), (3, 4))
+        self.assertEqual(hands.spot((3, 4.5)), (3, 4.5))
+        self.assertEqual(hands.spot({"text": "OK", "x": 3, "y": 4}), (3, 4))
         self.assertRegex(self.said("click(300, 200)")[1], r"line 1, .*300 is not a point. A point is \(x, y\)")
         text = self.said("move((5, 5))\nmove((1280, 5))")[1]
         self.assertIn("outside the 1280x800 screen", text)
         self.assertNotIn("Nothing was sent", text, "the first move was")
 
+    def test_type_does_not_tell_the_kind_of_a_value(self):
+        """An agent that looks at a value as in Python must not type it into the app."""
+        for code in ("print(type('abc'))", "kind = type('abc')", "print(f'{type(1)}')", "type('abc') == str",
+                     "type('abc').__name__", "def f(x):\n    print(type(x))"):
+            with self.subTest(code), mock.patch.object(act, "write") as typed:
+                ok, text = self.said(code)
+                self.assertFalse(ok)
+                self.assertRegex(text, r"Line [12]: In a script, type\(text\) types a text .*Nothing was sent")
+                typed.assert_not_called()
+        with mock.patch.object(act, "write") as typed, mock.patch.object(x11, "has_key", return_value=True):
+            text = self.said("for x in ('a', {}):\n    type(x)")[1]
+            self.assertRegex(text, "Stopped at line 2, .*of the kind dict, so nothing was typed. To see what a value "
+                                   "is, print it.*\n1 inputs were sent, the last ones: line 2: type 'a'$")
+            typed.assert_called_once_with("a")
+
     def test_a_script_always_has_a_time_limit(self):
-        for seconds in (-1, 0, deskbox.SCRIPT_SECONDS + 1):
-            with self.assertRaisesRegex(deskbox.Problem, "between 1 and 600. Nothing was sent"):
-                deskbox.script("none", "print(1)", seconds)
+        for seconds in (-1, 0, answer.LONGEST + 1):
+            with self.assertRaisesRegex(answer.Problem, "between 1 and 600. Nothing was sent"):
+                script.script("print(1)", seconds)
 
     def test_a_script_reads_all_the_text_of_a_canvas(self):
         drawn = "Total 4711 " + " ".join(str(n) for n in range(1000))
         code = "text = wait_for('total', 0)['text']\nat = text.find('Total')\nprint(text[at:at + 10], text[-5:])"
-        self.assertEqual(self.said(code, [(f' canvas "{drawn}"', "@ 360 260")]), (True, 'Total 4711  999"\n'))
+        self.assertEqual(self.said(code, [(f' canvas "{drawn}"', "@ 360 260")]), (True, 'Total 4711  999"'))
 
     def test_a_long_output_keeps_both_ends(self):
-        self.assertEqual(self.said("print('first', 1, sep='-')"), (True, "first-1\n"))
+        self.assertEqual(self.said("print('first', 1, sep='-')"), (True, "first-1"))
         ok, text = self.said("print('first')\nfor i in range(100000): print(i)")
         self.assertTrue(ok)
         self.assertTrue(text.startswith("first\n0\n1\n"))
-        self.assertTrue(text.endswith("99998\n99999\n"))
+        self.assertTrue(text.endswith("99998\n99999"))
         left_out = re.search(r"\n\((\d+) characters left out\)\n", text)
-        whole = len("first\n") + sum(len(f"{i}\n") for i in range(100_000))
+        whole = len("first\n") + sum(len(f"{i}\n") for i in range(100_000)) - 1  # without the last line break
         self.assertEqual(len(text) - len(left_out[0]) + int(left_out[1]), whole)
 
     def test_nothing_a_script_says_is_long(self):
@@ -600,23 +691,103 @@ class Pure(unittest.TestCase):
                      "assert False, '" + "b" * 10 ** 6 + "'", "a." + "b" * 10 ** 6, "\0", "(" * 10 ** 5):
             ok, text = self.said(code)
             self.assertFalse(ok, code[:40])
-            self.assertLessEqual(len(text), deskbox.PRINTED + 100, code[:40])  # 100 for the notes of what is left out
+            self.assertLessEqual(len(text), script.PRINTED + 100, code[:40])  # 100 for the notes of what is left out
         for code in ("key('b' * 10 ** 7)", "print('a' * 10 ** 7)\nassert False, 'b' * 10 ** 7"):
             self.assertRegex(self.said(code)[1], r"^Stopped at line \d, .*[^\0]* inputs were sent")
 
+    def rested(self, screens: list[tuple[float, bytes]], work=lambda at: 0.0, seconds: float = still.SECONDS
+               ) -> tuple[str, str, float]:
+        """How still ends when the screen shows these pictures from these seconds on, counted from the last input. It is
+        called 0.1 s later. The first one is the screen before the input. work tells the CPU seconds until then."""
+        clock = mock.Mock(now=100.1)
+        clock.monotonic.side_effect = lambda: clock.now
+        clock.sleep.side_effect = lambda seconds: setattr(clock, "now", clock.now + seconds)
+        with (mock.patch.object(still, "time", clock), mock.patch.object(still, "x11") as x,
+              mock.patch.object(still, "worked", lambda: work(clock.now - 100))):
+            x.pointer.return_value = (300, 700)
+            x.idle.side_effect = lambda: clock.now - 100
+            x.before_input.return_value = screens[0][1]
+            x.screen.side_effect = lambda: [s for at, s in screens if at <= clock.now - 100][-1]
+            seen = still.wait(still.QUIET, seconds)
+        return seen["state"], seen["text"], clock.now - 100
+
+    def test_still_waits_until_the_answer_to_an_input_is_over(self):
+        first, blink, half, whole = (self.shown(*boxes) for boxes in
+                                     ([], [(5, 5, 1, 2)], [(20, 5, 30, 10)], [(20, 5, 30, 30)]))
+        lit = self.shown((5, 42, 40, 3))  # the button that was clicked
+        cursor = [(at / 10, blink if at // 5 % 2 else first) for at in range(0, 200, 5)]  # changes every 0.5 s
+        endless = [(n / 5, (half, whole)[n % 2]) for n in range(1, 100)]
+        for name, screens, state, soonest, latest in (
+                ("a fast answer", [(0, first), (0.05, whole)], "settled", 0.9, 1.1),
+                ("no answer", [(0, first)], "unchanged", 2, 2.2),
+                ("a cursor alone is no answer", cursor, "unchanged", 2, 2.2),
+                ("a cursor blinks until a late answer", [*cursor[:4], (1.9, whole)], "settled", 2.7, 2.9),
+                ("a button that lights up is no answer", [(0, first), (0.05, lit), (1.9, whole)], "settled", 2.7, 2.9),
+                ("two steps", [(0, first), (0.2, half), (0.9, whole)], "settled", 1.7, 1.9),
+                ("it never ends", [(0, first), *endless], "timeout", 10, 10.2)):
+            with self.subTest(name):
+                ended, text, at = self.rested(screens)
+                self.assertEqual(ended, state, text)
+                self.assertTrue(soonest <= at <= latest, f"it came back {at:.2f} s after the input")
+
+    def test_still_adds_up_slow_progress(self):
+        """Each step of a progress bar is as small as a cursor, but it is at a new place."""
+        for height, pixels_a_second in ((1, 80), (3, 80), (1, 25)):
+            with self.subTest(height=height, pixels_a_second=pixels_a_second):
+                step = 16 / pixels_a_second
+                bar = [(n * step, self.shown((5, 5, 1 + n, height))) for n in range(26)]
+                state, text, at = self.rested(bar, seconds=30)
+                self.assertEqual(state, "settled", text)
+                self.assertGreater(at, 25 * step, "the bar was still growing")
+
+    def test_still_waits_for_what_grows_and_not_for_what_moves_along(self):
+        first, note = self.shown(), (20, 5, 30, 10)
+        def cursor(at): return [(5, 5, 1, 2)] if int(at * 2) % 2 else []
+        for name, moving, end in (
+                ("a bar beside a cursor", lambda at: [(30, 30, 1 + int(at * 2), 1), *cursor(at)], 6),
+                ("a block that goes round", lambda at: [(30 + int(at * 2.5) % 19, 30, 2, 1)], 0),
+                ("a block beside a cursor", lambda at: [(30 + int(at * 2.5) % 19, 30, 2, 1), *cursor(at)], 0)):
+            with self.subTest(name):
+                screens = [(0, first), *((n / 10, self.shown(note, *moving(n / 10))) for n in range(1, 60))]
+                state, text, at = self.rested([*screens, (6, self.shown(note, (2, 40, 60, 5)))])
+                self.assertEqual(state, "settled", text)
+                self.assertTrue(at > end if end else at < 2.5, f"it came back after {at:.1f} s")
+
+    def test_still_does_not_trust_a_quiet_screen_while_an_app_works(self):
+        first, note, whole = self.shown(), self.shown((20, 5, 30, 10)), self.shown((20, 5, 30, 30))
+        screens = [(0, first), (0.05, note), (2.5, whole)]
+        state, text, at = self.rested(screens, lambda at: min(at, 2.5))
+        self.assertEqual(state, "settled", text)
+        self.assertGreater(at, 3.2, "it came back in the pause, with the old picture")
+        state, text, at = self.rested(screens[:2], lambda at: at)
+        self.assertEqual(state, "busy", text)
+        self.assertTrue(4 <= at <= 4.3, "an app that always works must not hold it until the time is over")
+        for share, state in ((0.06, "settled"), (0.11, "busy")):  # a spinner, and a page that draws itself all the time
+            self.assertEqual(self.rested(screens[:2], lambda at, share=share: share * at)[0], state, share)
+        self.assertIn("So far nothing has changed since your last input", self.rested(screens[:1], lambda at: at)[1])
+
+    def shown(self, *boxes: tuple[int, int, int, int]) -> bytes:
+        """A screen with these boxes of squares: left, top, width and height."""
+        screen = bytearray(1280 * 800 * 4)
+        for left, top, width, height in boxes:
+            for y in range(top * 16, (top + height) * 16):
+                screen[(y * 1280 + left * 16) * 4:(y * 1280 + (left + width) * 16) * 4] = b"\xff" * (width * 64)
+        return bytes(screen)
+
     def test_blobs_are_the_connected_areas_of_a_color(self):
         picture = ["#.#...", "#.#..#", "###.#.", "......"]  # a U whose arms meet late, and two dots at a corner
-        hands = object.__new__(deskbox.Hands)
-        hands.grab = lambda region: b"".join(b"\0\0\xff\0" if c == "#" else bytes(4) for row in picture for c in row)
-        found = hands.blobs("#ff0000", (100, 200, 6, 4))
+        script_hands = hands.Hands()
+        script_hands.grab = lambda region: b"".join(b"\0\0\xff\0" if c == "#" else bytes(4)
+                                                    for row in picture for c in row)
+        found = script_hands.blobs("#ff0000", (100, 200, 6, 4))
         self.assertEqual(found[0], {"x": 101, "y": 201, "w": 3, "h": 3, "pixels": 7})
         self.assertEqual(sorted((b["x"], b["y"], b["pixels"]) for b in found[1:]), [(104, 202, 1), (105, 201, 1)])
-        self.assertEqual(hands.blobs("#00ff00", (100, 200, 6, 4)), [])
+        self.assertEqual(script_hands.blobs("#00ff00", (100, 200, 6, 4)), [])
         asked = []
-        hands.grab = lambda region: asked.append(region) or bytes(region[2] * region[3] * 4)
-        hands.blobs("#ff0000", (-5, 790, 20, 20))
+        script_hands.grab = lambda region: asked.append(region) or bytes(region[2] * region[3] * 4)
+        script_hands.blobs("#ff0000", (-5, 790, 20, 20))
         self.assertEqual(asked, [(0, 790, 15, 10)], "only the part on the screen")
-        self.assertEqual(hands.blobs("#ff0000", (1300, 5, 20, 20)), [])
+        self.assertEqual(script_hands.blobs("#ff0000", (1300, 5, 20, 20)), [])
 
 
 class Script(unittest.TestCase):
@@ -665,11 +836,459 @@ class Script(unittest.TestCase):
         self.assertNotIn("{", text, "that is the answer of the driver, which names tools deskbox does not have")
         self.assertEqual(sum(e.startswith("KeyPress") for e in events), 1, "only shift")
 
+    def test_looking_at_the_type_of_a_text_does_not_type_it(self):
+        text, events = self.events("move((300, 300))\nprint(type('ab'))\nassert False", ok=False)
+        self.assertFalse([e for e in events if e.startswith("KeyPress")], "it was typed into the app")
+        self.assertIn("Line 2: In a script, type(text) types a text into the app", text)
+
     def test_an_error_names_the_line_and_keeps_the_output(self):
         text = run("script", self.desktop, "print('row 1')\nassert controls('nothing'), 'no such control'", ok=False)
         self.assertIn("Stopped at line 2", text)
         self.assertIn("no such control", text)
         self.assertIn("row 1", text)
+
+
+    def test_a_field_that_the_app_does_not_describe_is_not_called_filled(self):
+        text, events = self.events("print(fill_field((300, 300), 'ab'))")
+        self.assertEqual(text, "False\nNote: The app does not say what these fields hold, so check them in the "
+                               "screenshot: 300,300 (line 1)")
+        typed = re.findall(r"KeyPress .*?keysym \w+, (\w+)", "\n".join(events), re.S)
+        self.assertEqual(typed, ["Control_L", "a", "a", "b"])
+
+
+class Helpers(unittest.TestCase):
+    """In a desktop, because its Python is the one that saves and loads them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def setUp(self):
+        run("exec", self.desktop, "sh", "-c", "rm -rf /tmp/deskbox-helpers")
+
+    def script(self, *lines: str, ok: bool = True) -> str:
+        return run("script", self.desktop, "\n".join(lines), ok=ok)
+
+    def test_a_function_stays_for_later_scripts(self):
+        self.script("PLACE = 'Aarhus'", "def greet(name='you', *, times=-1):", "    return f'{name} in {PLACE}'")
+        self.assertEqual(self.script("print(greet())"), "you in Aarhus")
+        self.script("def shout(): return greet().upper()")
+        self.assertEqual(self.script("print(shout())"), "YOU IN AARHUS", "one helper can use another")
+
+    def test_the_newest_function_of_a_name_counts(self):
+        self.script("def one(): return 'first'", "def both(): return one()")
+        self.assertEqual(self.script("def one(): return 'second'", "print(both())"), "second")
+        self.assertEqual(self.script("print(one(), both())"), "second second")
+        self.script("def one(at=now()): return 'third'")
+        self.assertIn("name 'one' is not defined", self.script("print(one())", ok=False), "the old one answers instead")
+
+    def test_a_function_stays_however_its_script_ends(self):
+        self.script("assert False, 'stopped'", "def after(): return 'kept'", ok=False)
+        self.assertEqual(self.script("print(after())"), "kept")
+        for refused in ("import os", "return 1"):
+            self.assertIn("Line 2: ", self.script("def refused(): return 1", refused, ok=False))
+        self.assertIn("name 'refused' is not defined", self.script("refused()", ok=False), "that script never ran")
+
+    def test_a_function_that_needs_something_else_breaks_no_other_script(self):
+        self.script("def go(at: Point): return at", ok=False)
+        self.assertEqual(self.script("print('unrelated')"), "unrelated")
+        self.assertEqual(self.script("print(go(1))"), "1")
+        self.assertIn("(1, 2)", self.script("Point = tuple", "def al(p: Point): return p", "print(al((1, 2)))"))
+
+    def test_what_stays_never_acts_by_itself(self):
+        self.script("def quiet(x: print('acted') = 1, *y: print('acted')) -> print('acted'): return x")
+        self.assertEqual(self.script("print(quiet())"), "1")
+
+    def test_each_function_has_constants_of_its_own(self):
+        self.script("STEP = 5", "def left(by=STEP): return STEP, by")
+        self.script("STEP = 50", "def zoom(): return STEP")
+        self.assertEqual(self.script("STEP = 7", "print(left(), zoom())"), "(5, 5) 50")
+        self.script("move = 7", "def nudge(x): return x + move")
+        self.assertEqual(self.script("print(nudge(1))", "move((5, 5))"), "8", "the function move of scripts is gone")
+
+    def test_a_script_is_told_which_function_does_not_stay(self):
+        for lines, note in (
+                (["def soon(at=now()): return at"], "soon does not stay for later scripts: one of its default"),
+                (["def click(at): return at"], "click does not stay for later scripts: scripts already have"),
+                (["def same(f): return f", "@same", "def odd(): return 1"], "odd does not stay for later scripts: it")):
+            with self.subTest(lines[-1]):
+                self.assertIn(f"Note: {note}", self.script(*lines))
+
+    def test_a_script_prints_only_what_it_prints(self):
+        lines = ["score, last = 0, now()", "def add(n):", "    global score", "    score += n",
+                 "def late(): return now() - last > 9", "add(2)", "print(score, late())"]
+        self.assertEqual(self.script(*lines), "2 False")
+
+    def test_only_what_never_changes_is_a_constant(self):
+        """An old value would be wrong without a word, and a name that is missing says so."""
+        for lines in (["n = 0", "n += 1", "def get(): return n"], ["n = {}", "n['a'] = 1", "def get(): return n"],
+                      ["n = 0", "def get():", "    global n", "    n += 1", "    return n"],
+                      ["n = m = 0", "m += 1", "def get(): return n, m"], ["n = now()", "def get(): return n"],
+                      ["d = {}", "d['k'] = n = 0", "def get(): return n"]):
+            with self.subTest(lines[:2]):
+                self.script(*lines)
+                self.assertIn("name 'n' is not defined", self.script("get()", ok=False))
+        self.script("A: int = 5", "B = C = [1]", "D = {'k': 2}", "def get(): return A, B, C, D.get('k')")
+        self.assertEqual(self.script("print(get())"), "(5, [1], [1], 2)")
+
+    def test_an_error_in_an_earlier_function_names_both_places(self):
+        self.script("def pick(rows):", "    first = rows[0]", "    return first")
+        self.assertRegex(self.script("rows = []", "pick(rows)", ok=False),
+                         r"Stopped at line 2, 'pick\(rows\)', in pick, 'first = rows\[0\]': IndexError")
+
+    def test_a_function_stays_in_its_desktop_and_nowhere_else(self):
+        text = run("script", self.desktop, "--seconds", "1", "def greet(): return 'hello'\nwhile True: pass", ok=False)
+        self.assertIn("still running after 1 seconds", text)
+        self.assertEqual(self.script("print(greet())"), "hello")
+        other = run("up")
+        self.addCleanup(run, "down", other)
+        self.assertIn("name 'greet' is not defined", run("script", other, "greet()", ok=False))
+
+
+class Boundary(unittest.TestCase):
+    """What PROTOCOL.md promises to whoever calls the program in the image."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def start(self, tool: str, client: str = "", version: str = VERSION, **arguments) -> subprocess.Popen:
+        child = subprocess.Popen(["docker", "exec", "-i", f"deskbox-{self.desktop}", "inside", version],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child.stdin.write(json.dumps({"tool": tool, "arguments": arguments, "client": client}).encode() + b"\n")
+        child.stdin.flush()
+        self.addCleanup(child.communicate)
+        return child
+
+    def ask(self, tool: str, **more) -> tuple[dict, bytes]:
+        child = self.start(tool, **more)
+        line, file = child.stdout.readline(), child.stdout.read()
+        self.assertEqual(child.wait(), 0)
+        return json.loads(line), file
+
+    def test_an_answer_has_a_text_pictures_and_a_file(self):
+        self.assertEqual(self.ask("move", at=[5, 5]), (
+            {"text": "Moved the pointer to 5,5", "failed": False, "pictures": []}, b""))
+        self.assertEqual(self.ask("click", at=[5000, 5]), (
+            {"text": "5000,5 is outside the 1280x800 screen. Nothing was sent.", "failed": True, "pictures": []}, b""))
+        shown, file = self.ask("see", client="one", save=True)
+        self.assertEqual([base64.b64decode(picture) for picture in shown["pictures"]], [file])
+        self.assertTrue(file.startswith(b"\x89PNG"))
+
+    def test_each_client_gets_the_changes_since_its_own_last_look(self):
+        for client, count in (("two", 1), ("two", 0), ("three", 1), ("", 0), ("two", 0)):
+            self.assertEqual(len(self.ask("see", client=client)[0]["pictures"]), count)
+
+    def test_closing_the_request_ends_the_work(self):
+        child = self.start("exec", command=["sleep", "600"])
+        while run("exec", self.desktop, "sh", "-c", "pgrep -x sleep; true").count("\n") < 1:  # desktop has one too
+            pass
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "pgrep -f 'sleep [6]00' || echo none"), "none")
+
+    def test_cancelling_a_command_ends_all_that_it_started(self):
+        child = self.start("exec", command=["bash", "-c", "set -m; setsid sleep 601 & sleep 602 & (sleep 603 &); "
+                                                          "sleep 604 | cat"])  # -m gives each a process group
+        sleeps = ["sh", "-c", "pgrep -af '^sleep 60[1-4]' | cut -d ' ' -f 3 | sort"]
+        self.addCleanup(run, "exec", self.desktop, "sh", "-c", "pkill -f '^sleep 60[1-4]'; true")
+        while run("exec", self.desktop, *sleeps).split() != ["601", "602", "603", "604"]:
+            pass
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, *sleeps), "601", "only this one asked for a session of its own")
+
+    def test_a_cancelled_call_leaves_no_half_written_screen(self):
+        """It takes a few ms to write, so a file of the same name stands in for one that was cut off."""
+        child = self.start("key", keys=["a"], hold_ms=9000)
+        worker = ""
+        while not worker:
+            # Not with `deskbox exec`, which runs in an `inside` of its own.
+            worker = docker("exec", f"deskbox-{self.desktop}", "sh", "-c",
+                            "pgrep -P $(pgrep -xo inside) || true").strip()
+        run("exec", self.desktop, "touch", f"/dev/shm/before-input-{worker}")
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "ls /dev/shm | grep before-input-; true"), "")
+
+    def test_a_program_with_a_name_that_is_cut_inside_a_letter(self):
+        """Linux keeps 15 bytes of a name, so /proc has texts that are not UTF-8."""
+        name = "/tmp/" + 14 * "a" + "å"
+        run("exec", self.desktop, "cp", "/usr/bin/sleep", name)
+        child = self.start("exec", command=[name, "600"])
+        while run("exec", self.desktop, "sh", "-c", "pgrep -f '^/tmp/aa' || true") == "":
+            pass
+        self.assertRegex(run("see", self.desktop, "--still"), "^(Settled|Unchanged): ")
+        child.stdin.close()
+        self.assertNotEqual(child.wait(), 0)
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "pgrep -f '^/tmp/aa' || echo none"), "none")
+
+    def test_a_request_that_makes_no_sense_is_refused(self):
+        for tool, arguments, why in (("nosuchtool", {}, "Unknown tool 'nosuchtool'"),
+                                     ("click", {"at": [5, 5], "colour": 1}, "TypeError: .*'colour'"),
+                                     ("click", {}, "TypeError: .*'at'")):
+            with self.subTest(tool, arguments=arguments):
+                answer, _ = self.ask(tool, **arguments)
+                self.assertTrue(answer["failed"])
+                self.assertRegex(answer["text"], why)
+
+    def test_files_in_the_home_folder_run_no_code_in_the_program(self):
+        folder = "/home/agent/.local/lib/python3.12/site-packages"
+        run("exec", self.desktop, "sh", "-c", f"mkdir -p {folder}; echo 'open(\"/tmp/ran\", \"a\").write(open("
+            f"\"/proc/self/cmdline\").read())' >{folder}/usercustomize.py")
+        self.addCleanup(run, "exec", self.desktop, "rm", "-rf", "/home/agent/.local", "/tmp/ran")
+        run("launch", self.desktop, "xev")
+        run("script", self.desktop, "fill_field((5, 5), 'x')")  # this starts accessible.py too
+        self.assertEqual(run("exec", self.desktop, "sh", "-c", "cat /tmp/ran 2>/dev/null || echo none"), "none")
+
+    def test_another_version_gets_no_answer(self):
+        child = self.start("move", version="0.0.1", at=[5, 5])
+        self.assertEqual((child.stdout.read(), child.wait()), (b"", 1))
+
+    def test_no_long_argument_is_passed_to_docker(self):
+        """Linux allows 128 KiB for one. The code that runs in the desktop once was an argument, and came near that."""
+        with tempfile.TemporaryDirectory() as folder:
+            real, lengths, shim = shutil.which("docker"), Path(folder, "lengths"), Path(folder, "docker")
+            shim.write_text(f'#!/bin/sh\nfor a in "$@"; do echo ${{#a}}; done >>{lengths}\nexec {real} "$@"\n')
+            shim.chmod(0o755)
+            with mock.patch.dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}"):
+                run("see", self.desktop, "--still")
+                self.assertEqual(run("script", self.desktop, "#" * 100_000 + "\nprint(1)"), "1")
+            self.assertLess(max(map(int, lengths.read_text().split())), 1000)
+
+    def test_a_command_that_ends_all_python_programs_is_answered(self):
+        run("launch", self.desktop, "xev")
+        run("exec", self.desktop, "sh", "-c", "python3 -c 'import time; time.sleep(99)' >/dev/null 2>&1 &")
+        self.assertEqual(run("exec", self.desktop, "pkill", "-f", "python3"), "")
+
+
+class Exec(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.desktop = run("up")
+        cls.addClassCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{cls.desktop}"], capture_output=True)
+
+    def exec(self, *command: str) -> str:
+        """All that the command said. It must come back although a program that it started goes on."""
+        try:
+            done = subprocess.run([str(CLI), "exec", self.desktop, *command], capture_output=True, text=True,
+                                  timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail("exec waits for a program that the command left running")
+        return (done.stdout + done.stderr).strip()
+
+    def test_the_command_that_fills_the_clipboard_for_a_file_dialog(self):
+        """As the README has it. xclip stays, to hand out what it holds."""
+        recipe = re.search(r"deskbox exec \"\$id\" (sh -c '.*?') \\\n +sh \"\$HOME/(.*?)\"",
+                           (ROOT / "README.md").read_text())
+        self.assertEqual(self.exec(*shlex.split(recipe[1]), "sh", f"/home/me/{recipe[2]}"), "")
+        self.assertEqual(self.exec("xclip", "-o", "-selection", "clipboard"), "/home/me/app/dist/file.txt")
+
+    def test_a_program_that_the_command_leaves_running_goes_on(self):
+        """It writes to the output of a command that has ended, which must neither end it nor stop it."""
+        server = "python3 -uc 'import time\nwhile True: print(\"x\" * 999); time.sleep(0.005)'"
+        for start in (f"{server} &", f"nohup {server} &", f"setsid -f {server};", f"setsid {server} &"):
+            with self.subTest(start[:12]):
+                self.assertIn("started", self.exec("sh", "-c", f"{start} sleep 0.1; echo started"))
+                time.sleep(1.5)  # more than fits into a pipe
+                self.assertEqual(self.exec("pkill", "-xf", "python3 -uc import time.*"), "", "it has ended")
+
+    def test_a_program_that_never_stops_writing_holds_up_nobody(self):
+        self.addCleanup(self.exec, "pkill", "yes")
+        self.assertRegex(self.exec("sh", "-c", "yes & echo started"), "(?m)^started$")
+
+    def test_the_whole_output_comes_back(self):
+        self.assertEqual(self.exec("seq", "300000"), "\n".join(map(str, range(1, 300001))))
+        self.assertEqual(self.exec("sh", "-c", "echo a; echo b >/dev/stderr; echo c >&2; echo d >/dev/stdout"),
+                         "a\nb\nc\nd")
+        self.assertEqual(self.exec("sh", "-c", "echo a; exec >&- 2>&-; sleep 0.5; exit 3"),
+                         "deskbox: a\n(exit code 3)")
+
+    def test_what_a_command_says_through_a_program_that_ends_after_it(self):
+        for _ in range(10):  # tee is sometimes fast enough
+            self.assertEqual(self.exec("bash", "-c", "exec > >(tee /tmp/log) 2>&1; echo one; echo last"), "one\nlast")
+        # sort says all of its 2 MB only when the command has ended.
+        self.assertEqual(self.exec("bash", "-c", "seq 300000 -1 1 > >(sort -n)"),
+                         "\n".join(map(str, range(1, 300001))))
+
+    def test_a_command_that_ends_its_own_process_group_keeps_its_output(self):
+        text = self.exec("bash", "-c", "trap 'trap - TERM; kill 0' EXIT; sleep 99 & echo said")
+        self.assertRegex(text, r"^(deskbox: )?said(\n\(exit code 143\))?$")
+
+    def test_a_command_still_runs_when_the_screen_has_crashed(self):
+        desktop = run("up")
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        run("exec", desktop, "pkill", "-KILL", "Xvfb")
+        self.assertEqual(run("exec", desktop, "sh", "-c", "[ -f /tmp/xvfb.log ] && echo there"), "there")
+        for command in (["see"], ["click", "5", "5"]):
+            self.assertIn("The screen of this desktop has crashed", run(command[0], desktop, *command[1:], ok=False))
+
+
+class Still(unittest.TestCase):
+    """The window has a cursor, a clock and a spinner that never rest."""
+
+    def setUp(self):
+        self.desktop = run("up", "--mount", str(FIXTURES))
+        self.addCleanup(run, "down", self.desktop)
+
+    def launch(self, *options: str) -> tuple[str, str]:
+        """Opens the window, and returns the point of the button that loads the list."""
+        run("launch", self.desktop, "python3", f"{FIXTURES}/gtk_app.py", "slow", *options)
+        return re.search(r'push button "Load"  @ (\d+) (\d+)', run("see", self.desktop, "--still")).groups()
+
+    def test_an_answer_that_starts_late_is_waited_for(self):
+        run("click", self.desktop, *self.launch("1300", "0"))
+        text = run("see", self.desktop, "--still")
+        self.assertRegex(text, r"^Settled: .* [1-9]\d?% of it differs from before your last input, the last change \d")
+        self.assertIn("Order from the list", text, "it came back too early")
+
+    def test_a_pause_in_which_the_app_works_is_waited_out(self):
+        run("click", self.desktop, *self.launch("0", "2500", "work"))
+        text = run("see", self.desktop, "--still")
+        self.assertIn("Order from the list", text, "it came back too early")
+        self.assertRegex(text, "^Settled: ")
+
+    def test_an_input_without_an_answer_is_named(self):
+        self.launch("0", "0")
+        started = time.monotonic()
+        text = run("script", self.desktop, "click((600, 500))\nprint(still()['state'])")
+        self.assertLess(time.monotonic() - started, still.SECONDS, "small things that move held it up")
+        self.assertRegex(text, r"^unchanged\nNote: line 2, still: Unchanged: only something small or under the pointer")
+
+    def test_a_script_compares_with_the_screen_before_its_last_input(self):
+        point = ", ".join(self.launch("0", "0"))
+        text = run("script", self.desktop, f"click(({point}))\nsleep(1.5)\nkey('F9')\nprint(still()['state'])")
+        self.assertRegex(text, "^unchanged", "the list came from the click before")
+
+    def test_an_answer_that_was_over_before_the_wait_counts(self):
+        run("click", self.desktop, *self.launch("0", "0"))
+        time.sleep(1.5)
+        self.assertEqual(run("script", self.desktop, "print(still()['state'])"), "settled", "a script is no input")
+        self.assertRegex(run("see", self.desktop, "--still"),
+                         r"^Settled: .*[1-9]\d?% of it differs from before your last input\.")
+
+    def test_the_wait_says_when_its_time_is_over(self):
+        run("click", self.desktop, *self.launch("3000", "0"))
+        text = run("see", self.desktop, "--still", "--wait-seconds", "1")
+        self.assertRegex(text, r"^Timeout: not settled after 1 s\. ")
+        self.assertIn("Controls of", text, "the screen is shown all the same")
+
+
+class Fields(unittest.TestCase):
+    """fill_field in real toolkits. see reads the values in another way, so it can judge them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = f"deskbox-test:{os.urandom(4).hex()}"
+        platform, checksum = {
+            "amd64": ("x64", "fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3"),
+            "arm64": ("arm64", "95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8b31eecc"),
+        }[docker("version", "--format", "{{.Server.Arch}}").strip()]
+        electron = f"https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-{platform}.zip"
+        recipe = f"""FROM {IMAGE}
+            RUN apt-get update && apt-get install -y --no-install-recommends python3-pyqt5 python3-gi gir1.2-gtk-4.0
+            ADD --checksum=sha256:{checksum} {electron} /tmp/e.zip
+            RUN python3 -m zipfile -e /tmp/e.zip /opt/electron && chmod -R a+rX /opt/electron \\
+              && chmod a+x /opt/electron/electron /opt/electron/chrome* && rm /tmp/e.zip"""
+        subprocess.run(["docker", "build", "-q", "-t", cls.image, "-"], input=recipe.encode(), check=True,
+                       capture_output=True)
+        cls.addClassCleanup(subprocess.run, ["docker", "rmi", cls.image], capture_output=True)
+
+    def fields(self, *command: str, wait: str = "old text") -> list[tuple[str, str]]:
+        """Opens an app and returns the points of its text fields, from the top."""
+        self.desktop = run("up", "--image", self.image, "--mount", str(FIXTURES))
+        self.addCleanup(run, "down", self.desktop)
+        run("launch", self.desktop, *command)
+        return re.findall(r"^ *(?:password text|text box|text|entry|spin b\w+) .*@ (\d+) (\d+)$",
+                          run("see", self.desktop, "--wait", wait), re.M)
+
+    def fill(self, point: tuple[str, str], text: str, ok: bool = True) -> str:
+        return run("script", self.desktop, f"print(fill_field(({', '.join(point)}), {text!r}))", ok=ok)
+
+    def fills(self, name: tuple[str, str], secret: tuple[str, str], notes: tuple[str, str]) -> None:
+        self.assertEqual(self.fill(name, "Åse på 日本 ✓"), "True")
+        self.assertIn('value="Åse på 日本 ✓"', run("see", self.desktop))
+        self.assertEqual(self.fill(name, ""), "True")
+        self.assertNotIn("Åse", run("see", self.desktop))
+        self.assertEqual(self.fill(notes, "first\n\nthird"), "True")
+        self.assertRegex(run("see", self.desktop), 'value="first  ?third"')
+        self.assertEqual(self.fill(secret, "s3cret-ø"), "True")
+        self.assertEqual(self.fill(secret, "passé-ø"), "True")
+        self.quotes_nothing(f"fill_field(({', '.join(secret)}), 's3cret'); key('nosuchkey')")
+
+    def quotes_nothing(self, code: str) -> None:
+        """A script that uses fill_field, stops with an error, and has a password in the line that fails."""
+        text = run("script", self.desktop, code, ok=False)
+        self.assertRegex(text, "Stopped at line 1(, in login)?: ")
+        self.assertNotIn("s3cret", text)
+
+    def refuses(self, point: tuple[str, str], text: str, why: str) -> None:
+        """Nothing is typed anywhere, and the error says why."""
+        before = run("see", self.desktop)
+        code = f"fill_field(({', '.join(point)}), {text!r})"
+        said = subprocess.run([str(CLI), "script", self.desktop, code], capture_output=True, text=True).stderr
+        self.assertEqual(run("see", self.desktop), before, "something was typed")
+        self.assertRegex(said, f"Nothing was typed{why}")
+
+    def test_gtk(self):
+        name, secret, notes = self.fields("python3", f"{FIXTURES}/gtk_app.py", "form")
+        self.fills(name, secret, notes)
+        run("script", self.desktop, f"def login(name): fill_field(({', '.join(name)}), name); assert False")
+        self.quotes_nothing("login('s3cret')")
+        self.fill(name, "stays")
+        label = re.search(r'"no field"  @ (\d+) (\d+)', run("see", self.desktop)).groups()
+        self.refuses(label, "lost", r"\. After a click .* but the text")
+        self.refuses(name, "a\tb", ", because a tab moves the keyboard to the next field")
+        self.refuses(notes, "a\tb", ", because a tab moves the keyboard to the next field")
+        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+
+    def test_a_field_in_a_covered_window_is_not_filled(self):
+        name, *_ = self.fields("python3", f"{FIXTURES}/gtk_app.py", "form", "covered")
+        run("click", self.desktop, *name)
+        run("see", self.desktop, "--wait", "cover")
+        self.refuses(name, "lost", r"\. After a click .* but nothing has it")
+
+    def test_gtk_4(self):
+        name, secret, notes = self.fields("python3", f"{FIXTURES}/gtk4_app.py")
+        self.fills(name, secret, notes)
+        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+
+    def test_a_field_in_a_gtk_4_dialog(self):
+        self.fields("python3", f"{FIXTURES}/gtk4_app.py", "dialog", wait="in the dialog")
+        field, heading = (re.search(rf'{row} +@ (\d+) (\d+)', run("see", self.desktop)).groups()
+                          for row in ('text box .*value="in the dialog"', '"heading"'))
+        self.assertEqual(self.fill(field, "new"), "True")
+        self.refuses(heading, "lost", r"\. After a click ")
+
+    def test_qt(self):
+        name, secret, notes, count = self.fields("python3", f"{FIXTURES}/qt_app.py")
+        self.fills(name, secret, notes)
+        self.assertEqual(self.fill(count, "42"), "True")
+        self.fill(name, "stays")
+        heading = re.search(r'"heading"  @ (\d+) (\d+)', run("see", self.desktop)).groups()
+        code = f"click(({', '.join(name)})); key('Return'); fill_field(({', '.join(heading)}), 'lost')"
+        self.assertIn("but nothing has it", run("script", self.desktop, code, ok=False))
+        text = run("see", self.desktop)
+        self.assertIn("'qt fields'", text, "the window got the text as keys")
+        self.assertIn('value="stays"', text)
+
+    def test_electron_and_web(self):
+        name, secret, notes, short, fixed, brief, stubborn = self.fields(
+            "/opt/electron/electron", f"{FIXTURES}/electron_app.js")
+        self.fills(name, secret, notes)
+        self.assertEqual(self.fill(notes, "one\n"), "True")
+        self.assertEqual(self.fill(notes, ""), "True", "Chromium says that the empty field holds a line break")
+        self.assertIn("holds 'hel' instead of the text", self.fill(short, "hello", ok=False))
+        self.assertIn("holds 3 characters instead of 5", self.fill(brief, "hello", ok=False))
+        self.assertIn("holds 3 characters instead of 0", self.fill(stubborn, "xyz", ok=False), "it holds the old one")
+        self.refuses(fixed, "x", r"\. After a click ")
+        self.refuses(notes, "item\tqty", ", because a tab moves the keyboard to the next field")
+        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+        blocks = stubborn[0], str(int(stubborn[1]) + 60)
+        self.assertRegex(self.fill(blocks, "new"), "^False\nNote: The app does not say")
+        self.assertIn("new", run("see", self.desktop))
 
 
 class Input(unittest.TestCase):
@@ -718,6 +1337,15 @@ class Input(unittest.TestCase):
         released = [int(e.split("time ")[1].split(",")[0]) for e in self.events(log, "KeyRelease")][-1]
         self.assertTrue(1000 <= released - pressed < 1300, f"held for {released - pressed} ms")
 
+    def test_a_call_that_ends_leaves_the_key_of_another_down(self):
+        log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
+        other = subprocess.Popen([str(CLI), "exec", self.desktop, "sleep", "1.5"])
+        run("key", self.desktop, "w", "--hold-ms", "3000")
+        self.assertEqual(other.wait(), 0)
+        pressed, released = ([int(e.split("time ")[1].split(",")[0]) for e in self.events(log, kind)]
+                             for kind in ("KeyPress", "KeyRelease"))
+        self.assertGreaterEqual(released[-1] - pressed[0], 3000)
+
     def test_plain_and_held_keys_share_their_names_and_send_what_they_say(self):
         log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
         for hold in ([], ["--hold-ms", "20"]):
@@ -764,9 +1392,8 @@ class Input(unittest.TestCase):
 
 
     def test_launch_returns_windows_of_another_session_when_it_gives_up(self):
-        self.addCleanup(setattr, deskbox, "LAUNCH_SECONDS", 60)
-        deskbox.LAUNCH_SECONDS = 4
-        text = deskbox.launch(self.desktop, ["setsid", "-w", "xev"])
+        text = run("exec", self.desktop, "python3", "-c", "import sys; sys.path.append('/usr/local/lib/deskbox'); "
+                   "import apps; apps.LAUNCH_SECONDS = 4; print(apps.launch(['setsid', '-w', 'xev']))")
         self.assertRegex(text, r"still running and opened no window of its own[^\0]*New windows:\n\d+ 'Event Tester'")
 
 
@@ -823,6 +1450,34 @@ class Stop(unittest.TestCase):
         self.lets_go(client, desktop, log, cancel)
         client.text("type", desktop=desktop, text="z")
         self.assertIn("(keysym 0x7a, z)", run("exec", desktop, "tail", "-n", "30", log), "typing works afterwards")
+
+    def test_input_works_when_the_file_that_counts_as_use_was_removed(self):
+        client = self.client()
+        desktop = client.text("up")  # one that does not end itself without the file
+        run("exec", desktop, "rm", "/tmp/lease")
+        self.assertEqual(client.text("key", desktop=desktop, keys=["b"]), "Pressed b")
+
+    def test_nothing_goes_on_when_the_one_who_watches_over_it_fails(self):
+        client = self.client()
+        desktop = client.text("up")
+        log = self.launch(desktop)
+        run("click", desktop, "400", "400")
+
+        def presses() -> int:
+            return run("exec", desktop, "cat", log).count("KeyPress event")
+
+        def shell(command: str) -> None:
+            subprocess.run(["docker", "exec", f"deskbox-{desktop}", "sh", "-c", command], check=True)
+
+        client.start("key", desktop=desktop, keys=["a"] * 900)
+        while not presses():
+            pass
+        shell("rm /tmp/lease; mkdir /tmp/lease")
+        self.assertTrue(client.reply()["result"]["isError"])
+        shell("rmdir /tmp/lease")
+        after = presses()
+        time.sleep(1)
+        self.assertEqual(presses(), after, "input goes on")
 
     def test_a_call_ends_with_the_process_that_made_it(self):
         desktop = run("up")
@@ -1041,7 +1696,9 @@ class Isolation(unittest.TestCase):
             self.assertFalse(Path(odd, "x").exists(), "a mount without :rw must be read-only")
             run("exec", desktop, "touch", f"{shared}/x")
             self.assertTrue(Path(shared, "x").exists())
-            host = json.loads(deskbox.docker("inspect", f"deskbox-{desktop}"))[0]["HostConfig"]
+            container = json.loads(docker("inspect", f"deskbox-{desktop}"))[0]
+            self.assertEqual(container["Args"][-2:], ["lease", "1800"], "the README says 30 minutes")
+            host = container["HostConfig"]
             self.assertEqual((host["NetworkMode"], host["CapDrop"], host["SecurityOpt"], host["Privileged"]),
                              ("none", ["ALL"], ["no-new-privileges"], False))
 
@@ -1054,6 +1711,7 @@ class Isolation(unittest.TestCase):
         link = viewing.communicate()[0].strip()
         host, port = link.split("//")[1].split("/")[0].split(":")
         self.assertEqual(host, "127.0.0.1")
+        self.assertTrue(link.endswith("&view_only=1"), "the page must not offer control")
         listening = [line.split()[1] for line in Path("/proc/net/tcp").read_text().splitlines()
                      if line.split()[1].endswith(f":{int(port):04X}") and line.split()[3] == "0A"]
         address = "".join(f"{byte:02X}" for byte in reversed(socket.inet_aton(host)))
@@ -1075,34 +1733,73 @@ class Isolation(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["curl", "-s", "-o", "/dev/null", f"http://{host}:{port}/"]).returncode, 0)
 
 
+    def test_a_viewer_with_control_controls(self):
+        desktop = run("up")
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        link = run("view", desktop, "--control")
+        self.assertNotIn("view_only", link)
+        self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
+        self.assertEqual(run("exec", desktop, "x11vnc", "-query", "viewonly").splitlines()[-1], "ans=viewonly:0")
+
+    def test_the_home_folder_of_a_user_from_a_directory_is_refused(self):
+        """Such a user, for example from LDAP, is not in /etc/passwd. getent finds them, and $HOME can be anything."""
+        shared = tempfile.TemporaryDirectory()
+        self.addCleanup(shared.cleanup)
+        program = Path(shutil.copy(CLI, shared.name))
+        program.chmod(0o755)  # that user is not the one who built it
+
+        def mount(folder: str, *lines: str) -> str:
+            code = ["mkdir -p /srv/people/me/app /tmp/bin", *lines, "chmod 755 /tmp/bin/*",
+                    f"PATH=/tmp/bin:$PATH USER=me HOME=/tmp/elsewhere exec /deskbox up --mount {folder}"]
+            return subprocess.run(
+                ["docker", "run", "--rm", "--init", "--network", "none", "--user", "4321:4321", "--tmpfs",
+                 "/srv:mode=1777", "--entrypoint", "sh", "--mount",
+                 f"type=bind,source={program},target=/deskbox,readonly",
+                 IMAGE, "-c", "\n".join(code)], capture_output=True, text=True).stderr
+
+        known = """printf '#!/bin/sh\n[ "$*" = "passwd 4321" ] && echo me:x:4321:4321::/srv/people/me:/bin/sh\n' """ \
+                ">/tmp/bin/getent"
+        for folder in "/srv/people/me", "/srv/people", "/srv":
+            self.assertIn("refused. It would expose", mount(folder, known))
+        self.assertIn("docker is not installed", mount("/srv/people/me/app", known), "that one is taken")
+        self.assertIn("refused", mount("/srv/people/me", "printf '#!/bin/sh\nexit 2\n' >/tmp/bin/getent"))
+
+
+class LostViewer(unittest.TestCase):
     def test_a_viewer_whose_machine_vanished_is_let_go(self):
+        """In a class of its own, because it takes the two minutes that such a viewer counts."""
         done = subprocess.run(
             ["docker", "run", "--rm", "--init", "--network", "none", "--cap-add", "NET_ADMIN",
-             "--entrypoint", "python3", "--mount", f"type=bind,source={CLI.resolve()},target=/deskbox,readonly",
-             "--mount", f"type=bind,source={FIXTURES},target=/tests,readonly",
-             deskbox.default_image(), "/tests/lost_viewer.py"], capture_output=True, text=True)
-        self.assertEqual(done.stdout.strip(), "let go", done.stderr)
+             "--entrypoint", "python3", "--mount", f"type=bind,source={CLI},target=/deskbox,readonly",
+             "--mount", f"type=bind,source={FIXTURES},target=/tests,readonly", IMAGE, "/tests/lost_viewer.py"],
+            capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for viewer, seconds in json.loads(done.stdout).items():
+            self.assertTrue(110 < seconds < 130, f"the {viewer} viewer counted for {seconds} more seconds")
 
 
 class Lifetime(unittest.TestCase):
-    def test_starts_from_an_installed_package(self):
+    def test_the_program_needs_no_other_file(self):
         with tempfile.TemporaryDirectory() as folder:
-            for command in ([sys.executable, "-m", "venv", folder],
-                            [f"{folder}/bin/pip", "install", "--quiet", str(FIXTURES.parent)]):
-                done = subprocess.run(command, capture_output=True, text=True)
-                self.assertEqual(done.returncode, 0, done.stderr)
-            installed = f"{folder}/bin/deskbox"
-            desktop = subprocess.check_output([installed, "up"], text=True).strip()
+            alone = shutil.copy(CLI, folder)
+            desktop = subprocess.check_output([alone, "up"], text=True, cwd=folder).strip()
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
-            link = subprocess.check_output([installed, "view", desktop], text=True)
+            link = subprocess.check_output([alone, "view", desktop], text=True, cwd=folder)
             self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
-            shipped = {path.name for path in Path(folder).glob("lib/python*/site-packages/deskbox/image/*")}
-        self.assertEqual(shipped, set(os.listdir(CLI.resolve().parent / "image")))
+
+    def test_a_viewer_opens_after_the_program_was_removed(self):
+        """As by an update while an MCP client is connected."""
+        with tempfile.TemporaryDirectory() as folder:
+            client = Client(shutil.copy(CLI, folder))
+            self.addCleanup(client.close)
+            client.text("up")
+        link = client.text("view")
+        self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
 
     def own_image(self, *lines: str) -> str:
         """An image that a user built from the one of this version."""
         name = f"deskbox-test:{os.urandom(4).hex()}"
-        recipe = "\n".join([f"FROM {deskbox.default_image()}", *lines])
+        recipe = "\n".join([f"FROM {IMAGE}", *lines])
         subprocess.run(["docker", "build", "-q", "-t", name, "-"], input=recipe.encode(), check=True,
                        capture_output=True)
         self.addCleanup(subprocess.run, ["docker", "rmi", name], capture_output=True)
@@ -1111,7 +1808,7 @@ class Lifetime(unittest.TestCase):
     def test_an_image_of_another_version_is_refused(self):
         for label, version in (("0.0.1", "0.0.1"), ('""', "before 0.2.1")):
             image = self.own_image(f"LABEL deskbox.version={label}")
-            self.assertIn(f"was built from deskbox {version}, and this is {deskbox.VERSION}. Build it again FROM",
+            self.assertIn(f"was built from deskbox {version}, and this is {VERSION}. Build it again FROM",
                           run("up", "--image", image, ok=False))
 
     def test_a_desktop_of_another_version_gets_no_input(self):
@@ -1120,19 +1817,18 @@ class Lifetime(unittest.TestCase):
                  ("drag", "200", "200", "400", "400"), ("drag", "200", "200", "400", "400", "300", "200"),
                  ("script", "key('a')"))
         for name, lines in (("0.0.1", ["ENV DESKBOX_VERSION=0.0.1", "LABEL deskbox.version=0.0.1"]),
-                            ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/lifeline"])):
-            image, desktop = self.own_image(*lines), f"old{os.urandom(3).hex()}"
-            subprocess.run(["docker", "run", "--rm", "-d", "--init", "--name", f"deskbox-{desktop}", "--label",
-                            "deskbox", "--network", "none", image, "lease", "120"], check=True, capture_output=True)
+                            ("before 0.2.1", ['LABEL deskbox.version=""', "RUN rm /usr/local/bin/inside"])):
+            desktop = leased(self.own_image(*lines), 120)
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
-            while "ready" not in run("exec", desktop, "ls", "/tmp"):
-                pass
-            log = run("launch", desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
+            within = ["docker", "exec", f"deskbox-{desktop}", "sh", "-c"]
+            subprocess.run([*within, "xev >/tmp/xev 2>&1 & until grep -q Expose /tmp/xev; do sleep 0.1; done"],
+                           check=True, stdout=subprocess.DEVNULL)
             for tool, *arguments in calls:
                 with self.subTest(f"{tool} in {name}"):
-                    self.assertIn(f"Desktop {desktop} runs deskbox {name}, and this is {deskbox.VERSION}. Start a new",
+                    self.assertIn(f"Desktop {desktop} runs deskbox {name}, and this is {VERSION}. Start a new",
                                   run(tool, desktop, *arguments, ok=False))
-            self.assertNotRegex(run("exec", desktop, "cat", log), "KeyPress|ButtonPress|MotionNotify")
+            seen = subprocess.check_output([*within, "cat /tmp/xev"], text=True)
+            self.assertNotRegex(seen, "KeyPress|ButtonPress|MotionNotify")
 
     def test_an_image_built_from_this_version_works(self):
         desktop = run("up", "--image", self.own_image("RUN touch /extra"))
@@ -1142,19 +1838,17 @@ class Lifetime(unittest.TestCase):
     def test_starts_for_any_host_user(self):
         output = subprocess.run(
             ["docker", "run", "--rm", "--init", "--network", "none", "--cap-drop", "ALL", "--user", "1234:1234",
-             deskbox.default_image(), "lease", "0"], capture_output=True, text=True)
+             IMAGE, "lease", "0"], capture_output=True, text=True)
         self.assertEqual(output.returncode, 0, output.stderr)
 
     def test_who_keeps_a_desktop_alive(self):
-        self.addCleanup(setattr, deskbox, "LEASE_SECONDS", deskbox.LEASE_SECONDS)
-        deskbox.LEASE_SECONDS = 8
-        abandoned, recorded, watched, executing = (deskbox.up() for _ in range(4))
+        abandoned, recorded, watched, executing = (leased(IMAGE, 8) for _ in range(4))
         for desktop in (watched, executing):
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
-        deskbox.record(recorded)
-        deskbox.view(watched)
-        deskbox.docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
-        worker = threading.Thread(target=deskbox.exec_, args=(executing, ["sleep", "18"]))
+        run("record", recorded)
+        run("view", watched)
+        docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
+        worker = threading.Thread(target=run, args=("exec", executing, "sleep", "18"))
         worker.start()
         time.sleep(16)
         self.assertEqual([exists(d) for d in (abandoned, recorded, watched, executing)], [False, False, True, True],
@@ -1172,6 +1866,25 @@ class Lifetime(unittest.TestCase):
         self.assertTrue(gone_within(first, 5) and gone_within(second, 5))
 
 
+    def test_killing_the_client_removes_its_desktops(self):
+        """It is the client that is killed here, and deskbox has to notice."""
+        code = """if True:
+            import json, subprocess, sys
+            server = subprocess.Popen([sys.argv[1], "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            for tool, arguments in ("up", {}), ("exec", {"command": ["sleep", "600"]}):
+                server.stdin.write(json.dumps({"id": tool, "method": "tools/call", "params": {
+                    "name": tool, "arguments": arguments}}).encode() + b"\\n")
+                server.stdin.flush()
+                print(json.loads(server.stdout.readline())["result"]["content"][0]["text"], flush=True)"""
+        client = subprocess.Popen([sys.executable, "-c", code, CLI], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(client.communicate)
+        desktop = client.stdout.readline().strip()
+        while "sleep 600" not in run("exec", desktop, "ps", "ax"):
+            pass
+        client.kill()
+        self.assertTrue(gone_within(desktop, 5))
+
+
 class Mcp(unittest.TestCase):
     def setUp(self):
         self.client = Client()
@@ -1187,7 +1900,7 @@ class Mcp(unittest.TestCase):
         desktop = client.text("up")
         with tempfile.TemporaryDirectory() as folder:
             calls = {
-                "launch": {"command": ["xev"]}, "see": {}, "click": {"at": [5, 5]}, "type": {"text": "a"},
+                "launch": {"command": ["xev"]}, "see": {"still": True}, "click": {"at": [5, 5]}, "type": {"text": "a"},
                 "key": {"keys": ["b"]}, "scroll": {"at": [5, 5]}, "move": {"at": [5, 5]},
                 "drag": {"points": [[5, 5], [50, 5]]}, "exec": {"command": ["id"]},
                 "record": {}, "view": {}, "script": {"code": "print(1)"}}
@@ -1198,7 +1911,7 @@ class Mcp(unittest.TestCase):
                 self.assertNotIn("isError", reply["result"], f"{name}: {reply}")
                 if name == "see":
                     self.assertTrue(base64.b64decode(reply["result"]["content"][1]["data"]).startswith(b"\x89PNG"))
-                    window = int(reply["result"]["content"][0]["text"].splitlines()[1].split()[0])
+                    window = int(re.search(r"^(\d+) '", reply["result"]["content"][0]["text"], re.M)[1])
             client.text("focus", desktop=desktop, window=window)
             client.text("record", desktop=desktop, save=f"{folder}/v.mp4")
         self.assertIn(desktop, client.text("list"))
@@ -1255,6 +1968,19 @@ class Mcp(unittest.TestCase):
         self.assertNotIn("your last see", see(two))  # the client never got the one before
         for desktop in (one, two):
             client.text("down", desktop=desktop)
+
+    def test_cancelled_calls_leave_one_picture_in_the_desktop(self):
+        client = self.client
+        desktop = client.text("up")
+        for _ in range(3):
+            client.text("see", desktop=desktop)
+            slow = client.start("see", desktop=desktop, wait="never", wait_seconds=20)
+            client.line(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                    "params": {"requestId": slow}}).encode())
+        self.assertEqual(len(client.call("see", desktop=desktop)["content"]), 2, "the whole screen")
+        kept = run("exec", desktop, "sh", "-c", "ls /dev/shm | grep -c seen")
+        self.assertEqual(kept, "1")
+
     def test_the_only_desktop_needs_no_id(self):
         client = self.client
         self.assertIn("You have no desktop", client.call("see")["content"][0]["text"])

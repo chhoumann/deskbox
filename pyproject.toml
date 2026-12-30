@@ -1,29 +1,8 @@
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[project]
-name = "deskbox"
-description = "Private Linux desktops in which coding agents test GUI apps, through a CLI and MCP"
-readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
-authors = [{ name = "Christian Bager Bach Houmann" }]
-requires-python = ">=3.10"
-dynamic = ["version"]
-
-[project.urls]
-Repository = "https://github.com/chhoumann/deskbox"
-
-[project.scripts]
-deskbox = "deskbox.cli:main"
-
-[tool.hatch.version]
-path = "src/deskbox/cli.py"
+# The checks of the Python in the image and in the tests. deskbox itself is the Go program.
 
 [tool.ruff]
 line-length = 120
-extend-include = ["src/deskbox/image/presskey", "src/deskbox/image/grab", "src/deskbox/image/toplevels", "src/deskbox/image/lifeline", "scripts/cua-notices"]
+extend-include = ["scripts/cua-notices"]
 extension = { "" = "python" }
 
 [tool.ruff.lint]
@@ -33,4 +12,11 @@ ignore = ["B006", "B905"] # list defaults are the interface and never changed; z
 
 [tool.mypy]
 strict = true
-files = ["src", "scripts/cua-notices", "bench/*.py"]
+files = ["image/inside", "scripts/cua-notices", "bench/*.py"]
+mypy_path = "image/inside"
+
+[tool.vulture]
+paths = ["image/inside", "scripts/cua-notices"]
+# What is only called by its name: the tools in lifeline.py, and functions for scripts. Also two fields of ast.
+ignore_names = ["launch", "focus", "see", "scroll", "move", "script", "record", "view",
+    "blobs", "fill_field", "key_down", "key_up", "pixel", "wait_for", "returns", "annotation"]

@@ -2,7 +2,7 @@
 """Prints the license notices of the Rust crates in the Cua Driver binary, for the image.
 
     git clone --depth 1 --branch cua-driver-rs-vX.Y.Z https://github.com/trycua/cua
-    scripts/cua-notices cua/libs/cua-driver/rust/Cargo.toml >src/deskbox/image/cua-driver-crates.txt
+    scripts/cua-notices cua/libs/cua-driver/rust/Cargo.toml >image/cua-driver-crates.txt
 
 Needs cargo. The features are those of Cua's release workflow. It builds cua-driver and cua-driver-sdk together, which
 adds to the features of the crates they share. ROOT is cua-driver alone, because it depends on the SDK.
@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = "cua-driver"
 metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform=x86_64-unknown-linux-gnu",
+     "--filter-platform=aarch64-unknown-linux-gnu",
      "--features=cua-driver/portal-input,cua-driver/portal-capture", f"--manifest-path={sys.argv[1]}"]))
 packages = {package["id"]: package for package in metadata["packages"]}
 needs = {node["id"]: [dep["pkg"] for dep in node["deps"] if any(kind["kind"] is None for kind in dep["dep_kinds"])]
@@ -27,9 +28,9 @@ while waiting:
         used.add(id)
         waiting += needs[id]
 
-print("""License notices of the Rust crates that Cua Driver's Linux x86_64 build uses, with the texts that each one
-ships. Of crates under MIT or another license, only the MIT text is here if it is a file of its own. Cua's own crates
-are under the MIT License in LICENSE.md. The Rust standard library is also in the binary: Copyright (c) The Rust
+print("""License notices of the Rust crates that Cua Driver's Linux builds for x86_64 and arm64 use, with the texts that
+each one ships. Of crates under MIT or another license, only the MIT text is here if it is a file of its own. Cua's own
+crates are under the MIT License in LICENSE.md. The Rust standard library is also in the binary: Copyright (c) The Rust
 Project Contributors, under the MIT License or Apache-2.0. A crate that ships no license text is under the MIT License,
 with the same text as in LICENSE.md, or MPL-2.0, in /usr/share/common-licenses.""")
 texts: dict[str, list[str]] = {}

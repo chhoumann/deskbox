@@ -1,0 +1,142 @@
+name: Release
+
+# A tag vVERSION, with the release notes as its message, publishes that version. The program comes last, so that there is
+# never one whose image cannot be downloaded. If a job fails, run the failed jobs again, or repair main and move the tag.
+# Once the release exists, a run stops at the first check and changes nothing.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # to see whether CI has passed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          version=$(sed -n 's/^ENV DESKBOX_VERSION=//p' image/Dockerfile)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || stop "The tag is $GITHUB_REF_NAME, deskbox is $version"
+          [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ] || stop "The tag has no message for the release notes"
+          releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          ! grep -qxF "$GITHUB_REF_NAME" <<<"$releases" || stop "$GITHUB_REF_NAME is released already"
+          passed=$(gh run list --workflow ci.yml --branch main --commit "$(git rev-parse HEAD)" --status success \
+            --json databaseId --jq length)
+          [ "$passed" -gt 0 ] || stop "CI has not passed on main for this commit"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: scripts/package
+      - run: git tag --list "$GITHUB_REF_NAME" --format='%(contents:body)' >dist/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program
+          path: dist
+          retention-days: 7 # for running failed jobs again
+
+  image:
+    needs: package
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm] # x86_64 and arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20 # as in ci.yml
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+          path: dist
+      - name: Build
+        run: |
+          tar xzf "dist/deskbox-Linux-$(uname -m).tar.gz" deskbox
+          version=$(./deskbox --version)
+          docker build --tag "deskbox:$version" --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" image
+          docker save "deskbox:$version" | gzip >image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ runner.arch }}
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 7
+      # After the upload, so that what the tests do cannot get into the image.
+      - run: python3 -m unittest -v tests/test_deskbox.py
+
+  # The jobs below may publish, so no code from the repository runs in them.
+
+  publish-image:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # moves two images of about 330 MB twice
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Stop if the tag has moved to another commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA" ]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          podman manifest create deskbox
+          podman manifest add deskbox docker-archive:image-X64/image.tar.gz
+          podman manifest add deskbox docker-archive:image-ARM64/image.tar.gz
+          podman manifest push deskbox "docker://ghcr.io/chhoumann/deskbox:${GITHUB_REF_NAME#v}"
+
+  publish-program:
+    needs: publish-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write # signs the attestation
+    steps:
+      - name: Stop if the tag has moved to another commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA" ]
+      - name: Check that everyone can download the image, for both platforms
+        run: |
+          platforms=$(docker manifest inspect "ghcr.io/chhoumann/deskbox:${GITHUB_REF_NAME#v}" |
+            jq -r '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(" ")')
+          echo "$platforms"
+          [ "$platforms" = "linux/amd64 linux/arm64" ]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: "*.tar.gz"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "deskbox ${GITHUB_REF_NAME#v}" --notes-file notes.md ./*.tar.gz checksums.txt deskbox.rb

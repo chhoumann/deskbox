@@ -1,9 +1,11 @@
 """Real GTK 3 windows from the libraries in the image: gtk_app.py dialog | fields | notes | busy | menu |
-treeless [TITLE] | twins | counter STEPS | many COUNT"""
+treeless [TITLE] | twins | counter STEPS | form [covered] | slow LATE PAUSE [work] | many COUNT"""
 import ctypes
 import itertools
 import os
 import sys
+import threading
+import time
 
 gtk = ctypes.CDLL("libgtk-3.so.0")
 gtk.gtk_init(None, None)
@@ -166,6 +168,78 @@ else:
             return 0
 
         glib.g_timeout_add(1500, begin, None)
+    elif sys.argv[1] == "form":
+        entry, secret, view, below = new("entry"), new("entry"), new("text_view"), new("label", b"no field")
+        gtk.gtk_entry_set_text(entry, b"old text")
+        gtk.gtk_entry_set_text(secret, b"hunter2")
+        gtk.gtk_entry_set_visibility(secret, 0)
+        gtk.gtk_text_view_get_buffer.restype = ctypes.c_void_p
+        gtk.gtk_text_buffer_set_text(ctypes.c_void_p(gtk.gtk_text_view_get_buffer(view)), b"old\nlines", -1)
+        for widget, height in ((entry, 34), (secret, 34), (view, 100), (below, 60)):
+            gtk.gtk_widget_set_size_request(widget, 400, height)
+            gtk.gtk_container_add(box, widget)
+        gtk.gtk_container_add(window, box)
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        def cover(*_) -> int:  # with another window at the same place, in which nothing can have the keyboard
+            front = new("window", 0)
+            gtk.gtk_window_set_title(front, b"cover")
+            gtk.gtk_window_set_default_size(front, 420, 260)
+            gtk.gtk_container_add(front, new("label", b"no field"))
+            gtk.gtk_window_move(front, 300, 200)
+            gtk.gtk_widget_show_all(front)
+            return 0
+
+        gtk.gtk_window_move(window, 300, 200)
+        if "covered" in sys.argv:
+            gtk.g_signal_connect_data(entry, b"button-press-event", cover, None, None, 0)
+    elif sys.argv[1] == "slow":
+        # A text cursor, a clock and a spinner that never rest. A click on Load shows a note after LATE ms, and PAUSE ms
+        # later the content. During that pause the app works if it is told to.
+        glib, clock, spinner = ctypes.CDLL("libglib-2.0.so.0"), new("label", b""), new("spinner")
+        content = new("label", b"")
+        late, pause = int(sys.argv[2]), int(sys.argv[3])
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def tell_time(_) -> int:
+            gtk.gtk_label_set_text(clock, time.strftime("%H:%M:%S").encode())
+            return 1
+
+        def show(text: str) -> None:
+            gtk.gtk_label_set_text(content, "\n".join([text * 4] * 12).encode())
+
+        def work() -> None:
+            end = time.monotonic() + pause / 1000
+            while time.monotonic() < end:
+                pass
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def finish(_) -> int:
+            show("Order from the list ")
+            gtk.gtk_window_set_title(window, b"all here")
+            return 0
+
+        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        def note(_) -> int:
+            show("Loading, please wait ")
+            glib.g_timeout_add(pause, finish, None)
+            if "work" in sys.argv:
+                threading.Thread(target=work, daemon=True).start()
+            return 0
+
+        @ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        def load(_, __) -> None:
+            glib.g_timeout_add(late, note, None)
+
+        load_button = button("button", "Load")
+        gtk.g_signal_connect_data(load_button, b"clicked", load, None, None, 0)
+        gtk.gtk_widget_set_can_focus(load_button, 0)  # so that the cursor goes on blinking in the entry
+        gtk.gtk_spinner_start(spinner)
+        for widget in (new("entry"), clock, spinner, load_button, content):
+            gtk.gtk_container_add(box, widget)
+        gtk.gtk_widget_set_size_request(content, 700, 400)
+        gtk.gtk_container_add(window, box)
+        glib.g_timeout_add(1000, tell_time, None)
     else:  # more controls than fit on the screen
         scroller = new("scrolled_window", None, None)
         gtk.gtk_widget_set_size_request(scroller, 400, 300)
