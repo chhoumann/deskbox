@@ -12,6 +12,9 @@ from answer import Problem
 
 LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
 PIPE_BYTES = 1 << 20  # the most that Linux lets a pipe hold for a program without privileges
+# How long and how much exec still reads after the command has ended. docker exec waits for 2 seconds too. Without the
+# other limit, a program like yes would fill the memory in that time.
+LAST_SECONDS, LAST_BYTES = 2.0, 64 << 20
 
 
 def session_of(pid: int) -> int:
@@ -71,15 +74,23 @@ def run(command: list[str]) -> str:
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, process_group=0)
     assert child.stdout
     pipe, ended, output = child.stdout.fileno(), os.pidfd_open(child.pid), bytearray()
-    is_open, over = True, False
-    while is_open and not over:
-        over = ended in select.select([pipe, ended], [], [])[0]
-        if select.select([pipe], [], [], 0)[0]:  # after the end this is all that the command still had to say
-            part = os.read(pipe, PIPE_BYTES)
-            output += part
-            is_open = bool(part)
+
+    def read() -> bool:
+        """Takes what is there, and says whether more can come."""
+        part = os.read(pipe, PIPE_BYTES)
+        output.extend(part)
+        return bool(part)
+
+    is_open = True
+    while is_open and ended not in select.select([pipe, ended], [], [])[0]:
+        is_open = read()
+    # The command has ended, but not always what it wrote through, such as the sort in `> >(sort)`.
+    until, enough = time.monotonic() + LAST_SECONDS, len(output) + LAST_BYTES
+    while is_open and len(output) < enough and select.select([pipe], [], [], max(0, until - time.monotonic()))[0]:
+        is_open = read()
     if is_open:  # somebody has to go on reading, or what still runs would end or stop at its next word
-        subprocess.Popen(["cat"], stdin=child.stdout, stdout=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(["cat"], stdin=child.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
     code, said = child.wait(), output.decode(errors="replace").rstrip("\n")
     if code:
         raise Problem(f"{said}\n(exit code {exit_code(code)})".lstrip("\n"))

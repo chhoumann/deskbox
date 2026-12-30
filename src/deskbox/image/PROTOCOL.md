@@ -14,7 +14,7 @@ docker exec -i deskbox-ID inside VERSION
 2. It reads stdout to its end. The first line is the answer, in JSON. Bytes after it are a file.
 3. It waits for the process to exit with 0.
 
-**To cancel,** close stdin before the answer is there. The work ends at once with everything that it started, keys and mouse buttons that it held down are released, and the process exits with 1 and no answer. The same happens when the host's process dies, because that closes the pipe too. Only what has a session of its own goes on: an app that `launch` started, or a program that a command of `exec` started with `setsid`.
+**To cancel,** close stdin before the answer is there. The work ends at once with everything that it started, keys and mouse buttons that it held down are released, and the process exits with 1 and no answer. The same happens when the host's process dies, because that closes the pipe too. Only what has a session of its own goes on: an app that `launch` started, or a program that a command of `exec` started with `setsid`. If such a program writes to the output of the command, its next write ends it, because nobody reads that any more. Start it with `>/dev/null 2>&1` to keep it.
 
 **Another exit code than 0** means that there is no answer. Either the desktop has ended, or it is from another version: `inside` works only for the `VERSION` that built its image, and images before 0.5.0 do not have it. `docker ps` tells which, by the name `deskbox-ID` and the label `deskbox.version`. Otherwise stderr says what is wrong, for example that the screen has crashed, or that the request was not one line of JSON with a `tool` and `arguments`.
 
@@ -49,7 +49,7 @@ Three tools have other arguments than their MCP tool:
 - `text` is for the caller, as it is. If `failed` is true it says what went wrong, and what to do.
 - `pictures` are PNG files in base64, to show in this order after the text. There can be some if the call failed too.
 
-`exec` gives the command an empty stdin, and its output and errors come back as one text, in the order in which they were written, without the line breaks at the end. If its exit code is not 0, `failed` is true and the text ends with `(exit code N)`. That is the only place that has the code. The answer comes when the command itself has ended. Programs that it leaves running go on, and what they write from then on is thrown away.
+`exec` gives the command an empty stdin, and its output and errors come back as one text, in the order in which they were written, without the line breaks at the end. If its exit code is not 0, `failed` is true and the text ends with `(exit code N)`. That is the only place that has the code. The answer comes when the command has ended and its output is closed, or 2 seconds after its end at the latest, or once 64 MB were written after its end. Programs that still hold the output open go on, and what they write from then on is thrown away. One that is started with `>/dev/null 2>&1` does not delay the answer.
 
 ## The viewer
 
