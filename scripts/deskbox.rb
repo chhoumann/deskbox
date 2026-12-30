@@ -32,7 +32,7 @@ class Deskbox < Formula
     <<~EOS
       deskbox needs Docker 25 or newer, which Homebrew has not installed with it:
         https://docs.docker.com/get-started/get-docker/
-      So far desktops are tested on Linux only.
+      On macOS, desktops are tried only on Apple Silicon with OrbStack so far.
     EOS
   end
 

@@ -27,7 +27,7 @@ A script runs these commands, not a live agent. Every command and result is real
 
 ## Quickstart
 
-You need Linux on x86_64 or arm64, Docker 25 or newer that your user can run, and 1.5 GB of disk. Rootless Docker works in part, and other systems are not supported yet: see [Platforms](#platforms).
+You need Docker 25 or newer that your user can run, and 1.5 GB of disk, on Linux (x86_64 or arm64) or on a Mac with Apple Silicon and OrbStack. Rootless Docker works in part. For it and for other systems, see [Platforms](#platforms).
 
 If you have 0.4.3 or earlier, first run `uv tool uninstall deskbox` or `pipx uninstall deskbox`, and start the MCP server with `deskbox mcp` where you used `uvx`.
 
@@ -83,7 +83,7 @@ Other clients take the command `deskbox` with the argument `mcp`. A client with 
 | **Your mouse and keyboard** | Stay yours | Stay yours | Are the ones it moves |
 | **Keeps the app from your files** | Container, only mounted folders | Depends on the browser's sandbox | No |
 | **Screenshots and video** | Built in | Built in | Need other tools |
-| **Runs on** | Linux on x86_64 and arm64 | Linux, macOS, Windows | Any X11 session |
+| **Runs on** | Linux on x86_64 and arm64, macOS on Apple Silicon | Linux, macOS, Windows | Any X11 session |
 
 ## Good to know
 
@@ -229,9 +229,9 @@ After each update of deskbox, build your own images again from the new version. 
 ## Platforms
 
 - **Linux on x86_64 and arm64.** The tests run on both for every change, on Ubuntu. The image has the same name on both, and Docker downloads the one for your processor. Your app has to be built for that processor too.
-- **At least 4 CPUs.** Docker refuses to start a desktop with fewer. If it runs in a virtual machine, that is what needs them.
+- **At least 4 CPUs.** Docker refuses to start a desktop with fewer. On macOS its virtual machine needs them, and Colima starts with 2: `colima start --cpu 4 --memory 8`.
 - **Rootless Docker** starts desktops, but there the user in the desktop is not you on the host: apps cannot write to `:rw` mounts, and cannot read folders that only you may read.
-- **macOS is not supported yet.** For every change the program is installed there and its unit tests run, but nobody has started a desktop from it. Docker runs in a virtual machine there, and two things about that are known from its documentation. Colima gives it 2 CPUs unless told otherwise: `colima start --cpu 4 --memory 8`. And `--mount` can show only folders that the virtual machine shares, which is your home directory by default in Colima.
+- **macOS works on Apple Silicon with OrbStack.** That was tried by hand, on macOS 27. For every change the program is installed on macOS and its unit tests run, but no desktop is opened. Docker Desktop, Colima, Intel Macs and older versions of macOS are not tried. The desktop is Linux there too, so your app has to be a Linux build for arm64. `--mount` can show only folders that Docker's virtual machine shares, which is your home directory by default in Colima.
 - **Windows** is not supported. deskbox needs a Unix system, so only WSL 2 is an option, and it is not tested.
 
 ## Isolation and security
