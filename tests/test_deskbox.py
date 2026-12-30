@@ -536,6 +536,8 @@ class Pure(unittest.TestCase):
         self.assertIn(f"{still.QUIET * 1000:g} if not given", about("see"))
         self.assertIn(f"{still.SECONDS} with still", about("see"))
         self.assertIn(f"still(quiet={still.QUIET}, seconds={still.SECONDS})", tools["script"]["description"])
+        listed = re.search(r"The only\s+built-ins are ([^.]+)\.", tools["script"]["description"])[1]
+        self.assertEqual(sorted(re.findall(r"\w+", listed.replace(" and ", ", "))), sorted([*script.BUILTINS, "print"]))
 
     def docker_that(self, script: str) -> dict[str, str]:
         """An environment in which this shell script stands in for docker."""
@@ -611,6 +613,34 @@ class Pure(unittest.TestCase):
                 return True, script.run(code, 20)
             except answer.Problem as stopped:
                 return False, str(stopped)
+
+    def test_a_refused_script_is_told_all_its_problems_at_once(self):
+        self.said("def kept(): return 1")
+        ok, text = self.said("""\
+import os, sys
+rows = [kept(), len(os.listdir('/'))]
+def show(row, *more, last=None):
+    for item in more: print(chr(row), item, last, sep='')
+for line in open('notes').read(): show(line)
+try: print(type(rows))
+except KeyError as error: print(repr(error))
+open('notes').read()""")
+        self.assertFalse(ok)
+        first, *rest = text.removesuffix(" Nothing was sent.").splitlines()
+        self.assertEqual(first, "Line 1: import is not available in scripts.")
+        self.assertEqual(rest[0], "Line 2: .listdir is not available in scripts.")
+        self.assertEqual(rest[1], "Line 4: chr is not available in scripts.")
+        self.assertEqual(sorted(rest[2:4]), ["Line 5: .read is not available in scripts.",
+                                             "Line 5: open is not available in scripts."])
+        self.assertEqual(sorted(rest[4:]), [
+            "Line 6: In a script, type(text) types a text into the app and returns nothing. To see what a value is, "
+            "print it.",
+            "Line 6: try is not available in scripts.",
+            "Line 7: KeyError is not available in scripts.",
+            "Line 7: repr is not available in scripts."])
+
+    def test_a_name_that_does_not_exist_stops_a_script_only_where_it_is_used(self):
+        self.assertEqual(self.said("def later(): return nosuch()\nif False: open('a')\nprint(1)"), (True, "1"))
 
     def test_a_point_is_a_pair_or_a_thing_found(self):
         self.assertEqual(hands.spot((3, 4.5)), (3, 4.5))
