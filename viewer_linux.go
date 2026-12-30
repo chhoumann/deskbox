@@ -8,3 +8,6 @@ const (
 	unconfirmed     = 0x12
 	unconfirmedUnit = time.Millisecond
 )
+
+// program is what to start for another process of this program. This one works even if an update has removed the file.
+func program() (string, error) { return "/proc/self/exe", nil }

@@ -51,11 +51,12 @@ func (c *client) view(ctx context.Context, given arguments) (answer, error) {
 
 // startBridge runs `deskbox bridge` in a process of its own, which outlives this one, and returns its port.
 func startBridge(desktop, host string, web int) (string, error) {
-	self, err := os.Executable()
+	self, err := program()
 	if err != nil {
 		return "", err
 	}
 	command := exec.Command(self, "bridge", desktop, host, strconv.Itoa(web))
+	command.Args[0] = "deskbox" // as a list of processes shows it
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stdout, err := command.StdoutPipe()
 	if err != nil {

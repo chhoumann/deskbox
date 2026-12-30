@@ -90,8 +90,8 @@ def gone_within(desktop: str, seconds: float) -> bool:
 class Client:
     """A minimal MCP client."""
 
-    def __init__(self):
-        self.process = subprocess.Popen([str(CLI), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def __init__(self, cli: Path | str = CLI):
+        self.process = subprocess.Popen([str(cli), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.id = 0
         self.lines: queue.Queue[bytes] = queue.Queue()
         self.reader = threading.Thread(target=self.read)
@@ -518,7 +518,7 @@ class Pure(unittest.TestCase):
 
     def test_the_readme_names_this_version(self):
         readme = (ROOT / "README.md").read_text()
-        named = re.findall(r"(?:deskbox@v|deskbox:|--branch v)(\d+\.\d+\.\d+)", readme)
+        named = re.findall(r"deskbox:(\d+\.\d+\.\d+)", readme)
         self.assertEqual(set(named), {VERSION})
 
     def test_the_help_names_the_limits_of_the_image(self):
@@ -1756,6 +1756,15 @@ class Lifetime(unittest.TestCase):
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
             link = subprocess.check_output([alone, "view", desktop], text=True, cwd=folder)
             self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
+
+    def test_a_viewer_opens_after_the_program_was_removed(self):
+        """As by an update while an MCP client is connected."""
+        with tempfile.TemporaryDirectory() as folder:
+            client = Client(shutil.copy(CLI, folder))
+            self.addCleanup(client.close)
+            client.text("up")
+        link = client.text("view")
+        self.assertEqual(subprocess.run(["curl", "-sf", "-o", "/dev/null", link.split("#")[0]]).returncode, 0)
 
     def own_image(self, *lines: str) -> str:
         """An image that a user built from the one of this version."""

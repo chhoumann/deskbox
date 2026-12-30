@@ -29,11 +29,23 @@ A script runs these commands, not a live agent. Every command and result is real
 
 You need Linux on x86_64 or arm64, Docker 25 or newer that your user can run, and 1.5 GB of disk. Rootless Docker works in part, and other systems are not supported yet: see [Platforms](#platforms).
 
-The `deskbox` command is one file that needs nothing else. Build and install it with [Go](https://go.dev/dl/):
+If you have 0.4.3 or earlier, first run `uv tool uninstall deskbox` or `pipx uninstall deskbox`, and start the MCP server with `deskbox mcp` where you used `uvx`.
+
+Install the `deskbox` command with [Homebrew](https://brew.sh):
 
 ```sh
-CGO_ENABLED=0 go install github.com/chhoumann/deskbox@v0.5.0
+brew install chhoumann/tap/deskbox
 ```
+
+Or put it in a folder on your `PATH`, here `~/.local/bin`. It is one file that needs nothing else:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fL "https://github.com/chhoumann/deskbox/releases/latest/download/deskbox-$(uname -s)-$(uname -m).tar.gz" |
+  tar xz -C ~/.local/bin deskbox
+```
+
+To check a file from the [releases](https://github.com/chhoumann/deskbox/releases): `gh attestation verify FILE --repo chhoumann/deskbox`.
 
 ### From the shell
 
@@ -219,7 +231,7 @@ After each update of deskbox, build your own images again from the new version. 
 - **Linux on x86_64 and arm64.** The tests run on both for every change, on Ubuntu. The image has the same name on both, and Docker downloads the one for your processor. Your app has to be built for that processor too.
 - **At least 4 CPUs.** Docker refuses to start a desktop with fewer. If it runs in a virtual machine, that is what needs them.
 - **Rootless Docker** starts desktops, but there the user in the desktop is not you on the host: apps cannot write to `:rw` mounts, and cannot read folders that only you may read.
-- **macOS is not supported yet.** The program is built and its unit tests run there for every change, but nobody has started a desktop from it. Docker runs in a virtual machine there, and two things about that are known from its documentation. Colima gives it 2 CPUs unless told otherwise: `colima start --cpu 4 --memory 8`. And `--mount` can show only folders that the virtual machine shares, which is your home directory by default in Colima.
+- **macOS is not supported yet.** For every change the program is installed there and its unit tests run, but nobody has started a desktop from it. Docker runs in a virtual machine there, and two things about that are known from its documentation. Colima gives it 2 CPUs unless told otherwise: `colima start --cpu 4 --memory 8`. And `--mount` can show only folders that the virtual machine shares, which is your home directory by default in Colima.
 - **Windows** is not supported. deskbox needs a Unix system, so only WSL 2 is an option, and it is not tested.
 
 ## Isolation and security
@@ -276,7 +288,20 @@ Each command is defined once, in [commands.go](commands.go). The command line an
 
 To update the software in the image, change its pinned lines in [the Dockerfile](image/Dockerfile) and the [third-party notices](image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.
 
-To release, raise `DESKBOX_VERSION` in [the Dockerfile](image/Dockerfile), where the program has its version from too, and the version in this file, then push the tag `vVERSION`. A workflow tests the image and publishes it. GitHub keeps a new package private, so after the first release, make it public by hand in the package settings, or `up` cannot download it.
+To release:
+
+1. Raise `DESKBOX_VERSION` in [the Dockerfile](image/Dockerfile), where the program has its version from too, and the version in this file.
+2. When CI has passed on main, push a tag whose message is `deskbox VERSION`, an empty line and the release notes. [A workflow](.github/workflows/release.yml) tests the image and publishes it, and then the program.
+
+   ```sh
+   git fetch origin && git tag -a vVERSION --cleanup=whitespace -F notes.md origin/main && git push origin vVERSION
+   ```
+3. In a branch of [the tap](https://github.com/chhoumann/homebrew-tap), take over the formula, which has the new checksums, and open a pull request:
+
+   ```sh
+   gh release download --repo chhoumann/deskbox --pattern deskbox.rb --dir Formula --clobber
+   ```
+4. When that is merged, raise the version at the foot of [the website](website/src/index.html) and deploy it: `cd website && pnpm check && pnpm dlx wrangler deploy`.
 
 ## License
 
