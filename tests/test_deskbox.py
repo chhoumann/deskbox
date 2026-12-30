@@ -573,22 +573,21 @@ class Pure(unittest.TestCase):
 
     def test_a_bridge_that_takes_no_more_viewers_ends(self):
         """Then the next `view` starts another one. Here it runs out of files."""
-        bridge = subprocess.Popen([CLI, "bridge", "x", "127.0.0.1", "0"], stdout=subprocess.PIPE,
-                                  env=self.docker_that("exec sleep 60"),
+        env = self.docker_that('[ "$1" = wait ] && touch "$0-waits"\nexec sleep 60')
+        bridge = subprocess.Popen([CLI, "bridge", "x", "127.0.0.1", "0"], stdout=subprocess.PIPE, env=env,
                                   preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (24, 24)))
         self.addCleanup(bridge.communicate)
         self.addCleanup(bridge.kill)
         port, viewers = int(bridge.stdout.readline()), []
-        with contextlib.suppress(OSError):  # it ends in the middle of this
-            for _ in range(24):
-                viewers.append(socket.create_connection(("127.0.0.1", port), timeout=2))
-        try:
-            self.assertNotEqual(bridge.wait(5), 0)
-        except subprocess.TimeoutExpired:
-            self.fail("it still listens")
-        finally:
-            for viewer in viewers:
-                viewer.close()
+        while not Path(shutil.which("docker", path=env["PATH"]) + "-waits").exists():
+            time.sleep(0.01)  # else `docker wait` can be what runs out of files, which ends the bridge too
+        deadline = time.monotonic() + 5
+        while bridge.poll() is None and time.monotonic() < deadline:  # some are let go again, so no number is enough
+            with contextlib.suppress(OSError):
+                viewers.append(socket.create_connection(("127.0.0.1", port), timeout=0.2))
+        for viewer in viewers:
+            viewer.close()
+        self.assertIsNotNone(bridge.poll(), "it still listens")
 
     def test_a_script_reaches_nothing_but_its_functions(self):
         for code in ("import os", "().__class__", "'{0.__class__}'.format(1)", "str.format('{0}', 1)", "__builtins__",

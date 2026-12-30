@@ -122,7 +122,8 @@ case "$1 $2" in
 	case "$line" in
 	*wait*) cat >/dev/null; echo stopped >>"$HERE/requests"; exit 1 ;;
 	esac
-	echo '{"text": "done", "failed": false, "pictures": []}' ;;
+	echo '{"text": "done", "failed": false, "pictures": []}'
+	case "$line" in *'"save":true'*) echo file ;; esac ;;
 "exec deskbox-"*) [ -e "$HERE/$2" ] && [ ! "$SLOW" ] ;;
 esac`
 
@@ -155,6 +156,10 @@ func TestAFileComesAfterTheAnswer(t *testing.T) {
 	said, err := (&client{}).ask(context.Background(), "x", "see", arguments{}, path)
 	if err != nil || said.Text != "seen" || len(said.Pictures) != 1 || contents(t, path) != "a\nb\x00" {
 		t.Errorf("%+v, %v, %q", said, err, contents(t, path))
+	}
+	nowhere := filepath.Join(t.TempDir(), "no", "file")
+	if _, err := (&client{}).ask(context.Background(), "x", "see", arguments{}, nowhere); err == nil {
+		t.Error("a file that could not be written is not reported")
 	}
 }
 

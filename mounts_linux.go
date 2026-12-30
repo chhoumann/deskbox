@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -10,9 +11,13 @@ import (
 // systemd-homed. Package os/user would trust $HOME for a user who is not in /etc/passwd.
 func homeOf(who string) (string, error) {
 	line, err := exec.Command("getent", "passwd", who).Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", errors.New("getent is not installed or not on PATH")
+	}
 	fields := strings.Split(strings.TrimSpace(string(line)), ":")
 	if err != nil || len(fields) != 7 || fields[5] == "" {
-		return "", fmt.Errorf("getent names no home folder of the user %s", who)
+		return "", fmt.Errorf("getent has no home folder for the user %s. Run deskbox as a user that the system "+
+			"knows, or add this one to /etc/passwd", who)
 	}
 	return fields[5], nil
 }

@@ -164,24 +164,53 @@ func TestACancelledCallEndsAndGetsNoReply(t *testing.T) {
 	s.cancel(behind) // before it has started
 	s.cancel(stuck)
 	s.eventually("requests", "stopped")
-	if said := s.call("move", `{"desktop": "`+first+`", "at": [7, 7]}`); said != "done" {
-		t.Error(said)
+	for range 2 {
+		if said := s.call("move", `{"desktop": "`+first+`", "at": [7, 7]}`); said != "done" {
+			t.Error(said)
+		}
 	}
 	requests := contents(t, filepath.Join(s.folder, "requests"))
 	if strings.Contains(requests, "[6,6]") {
 		t.Error("a call was carried out that had been cancelled before")
 	}
-	// The name stays, and the desktop learns that the client never got the last picture.
-	var lost []string
-	for line := range strings.Lines(requests) {
-		if _, client, asked := strings.Cut(strings.TrimSpace(line), `"client":`); asked {
-			lost = append(lost, client)
+	s.lost(false, false, true, false) // the desktop learns once that the client never got the last picture
+}
+
+// lost checks what each request said about the answer before, and that all had the same client name.
+func (s *session) lost(want ...bool) {
+	s.t.Helper()
+	var got []bool
+	for line := range strings.Lines(contents(s.t, filepath.Join(s.folder, "requests"))) {
+		if line == "stopped\n" {
+			continue
 		}
+		var sent struct {
+			Client string
+			Lost   bool
+		}
+		if err := json.Unmarshal([]byte(line), &sent); err != nil || sent.Client != clientName {
+			s.t.Errorf("%v: %s", err, line)
+		}
+		got = append(got, sent.Lost)
 	}
-	name := `"` + clientName + `"`
-	if want := []string{name + "}", name + "}", name + `,"lost":true}`}; !slices.Equal(lost, want) {
-		t.Errorf("sent %q", lost)
+	if !slices.Equal(got, want) {
+		s.t.Errorf("lost: %v, want %v", got, want)
 	}
+}
+
+func TestAPictureIsLostIfItsFileCannotBeWritten(t *testing.T) {
+	s := startSession(t)
+	s.call("up", `{}`)
+	nowhere := filepath.Join(t.TempDir(), "link") // to a folder that does not exist, which only writing to it shows
+	if err := os.Symlink("/nosuchfolder/file", nowhere); err != nil {
+		t.Fatal(err)
+	}
+	if said := s.call("see", fmt.Sprintf(`{"save": %q}`, nowhere)); !strings.Contains(said, "no such file") {
+		t.Error(said)
+	}
+	s.call("see", `{}`)
+	s.call("see", `{}`)
+	s.lost(false, true, false)
 }
 
 func TestADesktopWhoseStartWasCancelledEnds(t *testing.T) {

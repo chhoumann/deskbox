@@ -163,6 +163,9 @@ func (c *client) ask(ctx context.Context, desktop, tool string, given arguments,
 	line, file, _ := bytes.Cut(stdout.Bytes(), []byte("\n"))
 	if save != "" && len(file) > 0 {
 		if err := os.WriteFile(save, file, 0o666); err != nil {
+			if c.mcp {
+				c.lose(desktop) // the client gets this error in place of the picture
+			}
 			return answer{}, err
 		}
 	}
