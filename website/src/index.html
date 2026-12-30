@@ -59,17 +59,13 @@
           <p class="lead">It opens Electron, GTK, Qt and OpenGL apps, reads their controls, clicks, types and records video, all inside a Docker container. Nothing appears on your own screen.</p>
           <div class="snippet">
           <div class="snippet-bar"><div class="tabs" role="tablist" aria-label="Installer">
-            <button type="button" role="tab" id="install-uv-tab" aria-controls="install-uv" aria-selected="true">uv</button>
-            <button type="button" role="tab" id="install-uvx-tab" aria-controls="install-uvx" aria-selected="false" tabindex="-1">uvx</button>
-            <button type="button" role="tab" id="install-pipx-tab" aria-controls="install-pipx" aria-selected="false" tabindex="-1">pipx</button>
+            <button type="button" role="tab" id="install-homebrew-tab" aria-controls="install-homebrew" aria-selected="true">Homebrew</button>
+            <button type="button" role="tab" id="install-download-tab" aria-controls="install-download" aria-selected="false" tabindex="-1">Download</button>
           </div><button class="copy" type="button" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
-          <pre role="tabpanel" id="install-uv" aria-labelledby="install-uv-tab" tabindex="0"><code>uv tool install \
-git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
-          <pre role="tabpanel" id="install-uvx" aria-labelledby="install-uvx-tab" tabindex="0" hidden><code>uvx --from \
-git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3 \
-deskbox --help</code></pre>
-          <pre role="tabpanel" id="install-pipx" aria-labelledby="install-pipx-tab" tabindex="0" hidden><code>pipx install \
-git+https://github.com/chhoumann/<wbr>deskbox@v0.4.3</code></pre>
+          <pre role="tabpanel" id="install-homebrew" aria-labelledby="install-homebrew-tab" tabindex="0"><code>brew install chhoumann/tap/deskbox</code></pre>
+          <pre role="tabpanel" id="install-download" aria-labelledby="install-download-tab" tabindex="0" hidden><code>mkdir -p ~/.local/bin
+curl -fL "https://github.com/chhoumann/<wbr>deskbox/<wbr>releases/<wbr>latest/<wbr>download/<wbr>deskbox-$(uname -s)-<wbr><span class="whole">$(uname -m).tar.gz" |</span>
+  tar xz -C ~/.local/bin deskbox</code></pre>
         </div>
           <p><a class="source" href="https://github.com/chhoumann/deskbox">Source on GitHub</a></p>
         </div>
@@ -149,7 +145,7 @@ deskbox type "$id" "some text"
 deskbox down "$id"</code></pre>
         </div>
           <p>Run <code>deskbox up</code> once in a shell first. It downloads the image, about 330 MB, which can take longer than your client lets a tool call run.</p>
-          <p>You need Linux on x86_64, Docker 25 or newer, Python 3.10 or newer and 1.5&nbsp;GB of disk.</p>
+          <p>You need Docker 25 or newer and 1.5&nbsp;GB of disk, on Linux (x86_64 or arm64) or on a Mac with Apple Silicon and OrbStack.</p>
         </div>
         <div class="commands">
           <h3>16 commands, and the same 16 MCP tools</h3>
@@ -263,14 +259,14 @@ deskbox down "$id"</code></pre>
           </div>
           <div>
             <h3>What it cannot do</h3>
-            <p>There is no Wayland, no GPU and no sound. arm64, macOS and Windows are not supported. For ordinary web pages, a browser automation tool such as Playwright is the better choice.</p>
+            <p>There is no Wayland, no GPU and no sound. Windows is not supported, and on macOS only Apple Silicon with OrbStack is tried. For ordinary web pages, a browser automation tool such as Playwright is the better choice.</p>
           </div>
         </div>
       </section>
     </main>
 
     <footer class="site-foot wrap">
-      <p class="brand"><svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M12 1h2v14H2V6h10zM4 8v5h8V8z"/><rect x="6" y="9" width="2" height="2"/></svg>deskbox 0.4.3</p>
+      <p class="brand"><svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M12 1h2v14H2V6h10zM4 8v5h8V8z"/><rect x="6" y="9" width="2" height="2"/></svg>deskbox 0.5.0</p>
       <ul>
         <li><a href="https://github.com/chhoumann/deskbox/blob/main/LICENSE">MIT License</a></li>
         <li><a href="https://github.com/chhoumann/deskbox#readme">Documentation</a></li>
