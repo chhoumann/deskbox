@@ -1,0 +1,17 @@
+{
+ "name": "deskbox-040",
+ "extends": "deskbox-020",
+ "deskbox": {"git": "a7bfd43a86c008c0fdee4b8b7de3ef5df654f686"},
+ "about": "The desktop is running and the apps are open. Give an id as `desktop` only if you have several. `see` returns the open windows, the front window's controls with the x y to click, and a screenshot. It can wait a number of seconds or for a text in a window title or a control, and find controls by their text. After the first, `see` shows only the parts of the screen that changed, in up to 3 pictures, and the text says where each lies. `click`, `drag`, `move` and `scroll` take points as [x, y] in pixels of the 1280x800 screen, `drag` also through several, `type` and `key` go to the window that has the keyboard, and `focus` brings a window to the front. Actions report that input was sent, and `see` shows what it did.",
+ "tools": {
+  "see": {"hide": ["save"], "actions": 0},
+  "click": {},
+  "type": {},
+  "key": {},
+  "scroll": {},
+  "drag": {},
+  "move": {},
+  "focus": {},
+  "script": {"script": "code"}
+ }
+}

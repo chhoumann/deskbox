@@ -27,6 +27,11 @@ jobs:
       - run: pipx run ruff==0.17.8 check
       - run: pipx run mypy==2.5.0
       - run: pipx run vulture==2.16
+      - name: Test the benchmark, without its image and without a model
+        run: |
+          python3 -m venv /tmp/bench
+          /tmp/bench/bin/pip install --quiet numpy==2.5.5 pillow==13.0.0
+          /tmp/bench/bin/python -m unittest discover bench/tests
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.16.0 # also runs gofmt and go vet

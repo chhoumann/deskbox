@@ -1,0 +1,5 @@
+{
+ "name": "checkout",
+ "extends": "deskbox-050",
+ "deskbox": {"path": "."}
+}

@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+"""bench-apps X Y NAME=COMMAND...: a small window with one button for each app, so that an agent can start an app again
+without a shell."""
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk  # noqa: E402
+
+window = Gtk.Window(title="Apps")
+box = Gtk.Box(spacing=6, margin=6)
+for item in sys.argv[3:]:
+    name, command = item.split("=", 1)
+    button = Gtk.Button(label=f"Start {name}")
+    button.connect("clicked", lambda _, command=command: subprocess.Popen(
+        ["sh", "-c", "exec " + command], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    box.add(button)
+window.add(box)
+window.set_deletable(False)
+window.connect("delete-event", lambda *_: True)
+window.show_all()
+window.move(int(sys.argv[1]), int(sys.argv[2]))
+Gtk.main()

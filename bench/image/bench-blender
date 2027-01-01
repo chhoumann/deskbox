@@ -1,0 +1,2 @@
+#!/bin/sh
+exec blender --window-geometry 0 0 1280 800 --disable-autoexec --python /usr/local/share/blender-start.py "$@"

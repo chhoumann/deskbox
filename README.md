@@ -284,6 +284,8 @@ python3 -m tests.side_by_side               # about three minutes, with real des
 
 You need Go, [golangci-lint](https://golangci-lint.run) and, for the Python, uv. The tests with real desktops use `./deskbox` as a user does, and remove only the desktops they start. To run one class, use `python3 -m unittest -v tests.test_deskbox.Screen`. A change to anything in [the image](image), which has most of the code, needs both builds again.
 
+[bench](bench/README.md) measures what an agent gets done on a desktop, with six long tasks in real programs, and compares versions of deskbox.
+
 Each command is defined once, in [commands.go](commands.go). The command line and the MCP tools both come from there.
 
 To update the software in the image, change its pinned lines in [the Dockerfile](image/Dockerfile) and the [third-party notices](image/THIRD_PARTY_NOTICES.md). For Cua Driver, run [scripts/cua-notices](scripts/cua-notices) again.

@@ -7,11 +7,12 @@ extension = { "" = "python" }
 
 [tool.ruff.lint]
 select = ["E", "F", "B", "W"]
+per-file-ignores = { "bench/t*/*" = ["E501", "E731"] } # the texts of the tasks are long lines
 ignore = ["B006", "B905"] # list defaults are the interface and never changed; zip lengths are equal by construction
 
 [tool.mypy]
 strict = true
-files = ["image/inside", "scripts/cua-notices"]
+files = ["image/inside", "scripts/cua-notices", "bench/*.py"]
 mypy_path = "image/inside"
 
 [tool.vulture]
