@@ -86,6 +86,7 @@ def main() -> None:
         raise Problem(shown.text, shown.pictures)
 
     touch()
+    x11.line_up()
     if acts or shows:  # not for exec, which can then still tell why the screen crashed
         x11.connect()
     before = x11.down() if acts else (set[int](), set[int]())
@@ -108,7 +109,8 @@ def main() -> None:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(process, signal.SIGKILL)  # the service of Cua Driver stops when the one who asked is gone
         if acts:
-            x11.release(before)
+            with x11.alone():
+                x11.release(before)
             with contextlib.suppress(FileNotFoundError):  # a screen that it was still writing
                 os.unlink(f"{x11.BEFORE}-{worker}")
     if cancelled:

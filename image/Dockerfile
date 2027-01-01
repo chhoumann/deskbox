@@ -54,8 +54,10 @@ RUN mkdir -p /opt/novnc /opt/websockify \
  && rm /tmp/*.tgz \
  `# One virtual desktop, and no window manager hotkeys that would hide an app's own: by default a wheel` \
  `# turn beside a window switches to an empty desktop and ctrl+alt+arrows never reach the app.` \
+ `# Typing a letter without a key changes the keyboard map. Binding the two hotkeys again each time would keep` \
+ `# Openbox busy, and clicks wait for it.` \
  && sed -i -e 's|<number>4</number>|<number>1</number>|' -e '/<keyboard>/,/<\/keyboard>/c\
-<keyboard><keybind key="A-Tab"><action name="NextWindow"/></keybind><keybind key="A-F4"><action name="Close"/></keybind></keyboard>' \
+<keyboard><rebindOnMappingNotify>no</rebindOnMappingNotify><keybind key="A-Tab"><action name="NextWindow"/></keybind><keybind key="A-F4"><action name="Close"/></keybind></keyboard>' \
     /etc/xdg/openbox/rc.xml \
  && install -d -m 1777 /home/agent /tmp/.X11-unix && mkdir /usr/share/doc/deskbox /usr/share/doc/cua-driver \
  `# The container runs as the host user, whose id is only known then: desktop adds the entry D-Bus needs.` \

@@ -149,6 +149,9 @@ class Pure(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.helpers = Path(folder.name, "helpers")
+        with mock.patch.object(x11, "TURN", f"{folder.name}/turn"):
+            x11.line_up()
+        self.addCleanup(os.close, x11.turn)
 
     def answer(self, title, bounds, *rows, **more):
         """Rows are (indent, index or None, role, label, frame, index of the parent, {other fields}), as the driver
@@ -605,7 +608,8 @@ class Pure(unittest.TestCase):
     def said(self, code: str, found: list[tuple[str, str]] = []) -> tuple[bool, str]:
         """Runs a script without a desktop. Returns whether it ended well, and all that it would send back."""
 
-        with (mock.patch.multiple(x11, remember=mock.DEFAULT, motion=mock.DEFAULT, button=mock.DEFAULT),
+        with (mock.patch.multiple(x11, remember=mock.DEFAULT, motion=mock.DEFAULT, button=mock.DEFAULT,
+                                  arrived=mock.DEFAULT),
               mock.patch.object(x11, "keysym_of", return_value=0), mock.patch.object(driver, "windows", lambda: []),
               mock.patch.object(controls, "look", return_value=([], None, found, "")),
               mock.patch.object(script, "HELPERS", self.helpers)):
@@ -1212,7 +1216,7 @@ class Fields(unittest.TestCase):
         self.assertIn('value="Åse på 日本 ✓"', run("see", self.desktop))
         self.assertEqual(self.fill(name, ""), "True")
         self.assertNotIn("Åse", run("see", self.desktop))
-        self.assertEqual(self.fill(notes, "first\n\nthird"), "True")
+        self.assertEqual(self.fill(notes, "first\r\n\nthird"), "True")
         self.assertRegex(run("see", self.desktop), 'value="first  ?third"')
         self.assertEqual(self.fill(secret, "s3cret-ø"), "True")
         self.assertEqual(self.fill(secret, "passé-ø"), "True")
@@ -1290,6 +1294,18 @@ class Fields(unittest.TestCase):
         self.assertRegex(self.fill(blocks, "new"), "^False\nNote: The app does not say")
         self.assertIn("new", run("see", self.desktop))
 
+    def test_a_web_page_takes_what_is_dropped_however_fast_the_drag(self):
+        self.fields("/opt/electron/electron", f"{FIXTURES}/electron_app.js", "drop.html", wait="0 drops")
+        run("see", self.desktop, "--still")
+        run("script", self.desktop, """
+            for seconds in (0, 0.02, 0.1, 0.5) * 3:
+                drag([blobs("#3399ff")[0], blobs("#00cc00")[0]], seconds)
+                sleep(0.7)  # sooner, the next press would count as a double click""".replace("\n            ", "\n"))
+        self.assertIn("'12 drops'", run("see", self.desktop))
+        run("drag", self.desktop, *run("script", self.desktop, "for color in ('#3399ff', '#00cc00'):\n"
+                                       "    print(blobs(color)[0]['x'], blobs(color)[0]['y'])").split())
+        self.assertIn("'13 drops'", run("see", self.desktop, "--wait", "13 drops"))
+
 
 class Input(unittest.TestCase):
     def setUp(self):
@@ -1320,6 +1336,84 @@ class Input(unittest.TestCase):
         # A wheel turn beside the window must not take the window away.
         run("scroll", self.desktop, "5", "5")
         self.assertIn("IsViewable", run("exec", self.desktop, "xwininfo", "-name", "Event Tester"))
+
+    def keys(self, log: str) -> list[str]:
+        """The names of the keys that were pressed in the window with this log, until now."""
+        return [e.split("keysym ")[1].split(", ")[1].split(")")[0] for e in self.events(log, "KeyPress")]
+
+    def two_windows(self) -> tuple[str, str]:
+        """The logs of one at the top, which has the keyboard, and of one below it."""
+        above, below = (run("launch", self.desktop, "xev", "-geometry", f"600x300+20+{y}").split("App output: ")[1]
+                        .split()[0] for y in (20, 400))
+        run("click", self.desktop, "300", "200")
+        return above, below
+
+    def test_a_line_break_of_windows_is_one_return(self):
+        log = run("launch", self.desktop, "xev").split("App output: ")[1].split()[0]
+        run("type", self.desktop, "a\r\nb\nc")
+        time.sleep(0.3)
+        self.assertEqual(self.keys(log), ["a", "Return", "b", "Return", "c"])
+
+    def test_a_text_goes_to_the_window_that_was_clicked_while_the_window_manager_is_busy(self):
+        for how in ("commands", "script"):
+            with self.subTest(how):
+                above, below = self.two_windows()
+                busy = subprocess.Popen(["docker", "exec", f"deskbox-{self.desktop}", "sh", "-c",
+                                         "pkill -STOP openbox; echo; sleep 1; pkill -CONT openbox"],
+                                        stdout=subprocess.PIPE)
+                busy.stdout.readline()
+                if how == "script":
+                    run("script", self.desktop, "click((300, 600)); type('hello')")
+                else:
+                    run("click", self.desktop, "300", "600")
+                    run("type", self.desktop, "hello")
+                busy.communicate()
+                time.sleep(0.3)
+                self.assertEqual((self.keys(above), self.keys(below)), ([], [*"hello"]))
+                run("exec", self.desktop, "pkill", "-x", "xev")
+
+    def test_letters_without_a_key_do_not_keep_the_window_manager_busy(self):
+        run("launch", self.desktop, "xev")
+
+        def used() -> float:
+            stat = run("exec", self.desktop, "sh", "-c", "cat /proc/$(pgrep -x openbox)/stat")
+            return sum(map(int, stat.split()[13:15])) / 100
+
+        before = used()
+        run("type", self.desktop, "éяüøñçßåæöłžčřďťňşğ漢字かな✓→")
+        self.assertLess(used() - before, 0.3, "seconds of a CPU. It was 0.9 when each of them bound the hotkeys again")
+
+    def test_the_inputs_of_two_calls_follow_each_other(self):
+        above, below = self.two_windows()
+        text = "abcdefghij" * 20
+        typing = subprocess.Popen([str(CLI), "type", self.desktop, text], stdout=subprocess.DEVNULL)
+        while not self.keys(above):
+            pass
+        given_up = subprocess.Popen([str(CLI), "key", self.desktop, "z"])
+        others = [subprocess.Popen([str(CLI), *command], stdout=subprocess.DEVNULL) for command in
+                  (("click", self.desktop, "300", "600"), ("key", self.desktop, "ctrl+b"))]
+        time.sleep(0.5)
+        self.assertIsNone(typing.poll(), "the text was over before the other calls came")
+        given_up.kill()
+        given_up.wait()
+        self.assertEqual([call.wait() for call in (typing, *others)], [0, 0, 0])
+        time.sleep(0.3)
+        pressed = self.keys(above)
+        self.assertEqual("".join(pressed[:len(text)]), text)
+        self.assertCountEqual(pressed[len(text):] + self.keys(below), ["Control_L", "b"])
+        self.assertEqual(len(self.events(below, "ButtonPress")), 1)
+
+    def test_a_script_that_ends_leaves_the_drag_of_another_call_alone(self):
+        log = run("launch", self.desktop, "xev", "-geometry", "900x600+100+100").split("App output: ")[1].split()[0]
+        drag = subprocess.Popen([str(CLI), "drag", self.desktop, *"200 200 900 200 900 600 200 600".split()],
+                                stdout=subprocess.DEVNULL)
+        while not self.events(log, "ButtonPress"):
+            pass
+        run("script", self.desktop, "print(pixel((5, 5)))")
+        self.assertEqual(drag.wait(), 0)
+        time.sleep(0.3)
+        released = [e.split("root:(")[1].split(")")[0] for e in self.events(log, "ButtonRelease")]
+        self.assertEqual(released, ["200,600"])
 
     def test_the_wheel_turns_as_many_steps_as_the_reply_says(self):
         log = run("launch", self.desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
