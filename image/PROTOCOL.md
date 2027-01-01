@@ -18,7 +18,7 @@ docker exec -i deskbox-ID inside VERSION
 
 **Another exit code than 0** means that there is no answer. Either the desktop has ended, or it is from another version: `inside` works only for the `VERSION` that built its image, and images before 0.5.0 do not have it. `docker ps` tells which, by the name `deskbox-ID` and the label `deskbox.version`. Otherwise stderr says what is wrong, for example that the screen has crashed, or that the request was not one line of JSON with a `tool` and `arguments`.
 
-Calls for one desktop may overlap, but input of two at the same time mixes.
+Calls for one desktop may overlap. Each `click`, `type`, `key`, `scroll`, `drag`, `move` and `focus` is done as a whole, and one of another call waits until it is over. For `key` that includes the time that the keys are held down. In a script each input is a whole of its own, also `fill_field`, and those of other calls can come between them. Time that a script waits for its turn counts towards its `seconds`. A call that is over or cancelled waits for nobody.
 
 ## Request
 

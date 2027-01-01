@@ -1,15 +1,20 @@
 """The screen, the mouse and the keyboard, straight from the X server."""
+import contextlib
 import ctypes
+import fcntl
 import math
+import mmap
 import os
 import sys
 import time
+from collections.abc import Iterable, Iterator
 
 from answer import Problem
 
 WIDTH, HEIGHT = 1280, 800  # fixed in ../desktop; small enough that models see it unscaled
 COLORS, Z_PIXMAP = ctypes.c_ulong(0xFFFFFF), 2
 KEYS, BUTTONS = range(8, 256), range(1, 6)
+BUTTON_NAMES = {"left": 1, "middle": 2, "right": 3}
 X_NAMES = """Return Tab Escape BackSpace Delete Insert Home End Page_Up Page_Down Up Down Left Right Caps_Lock Num_Lock
     F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12"""
 NAMES = {name.lower(): name for name in X_NAMES.split()} | {
@@ -18,11 +23,16 @@ NAMES = {name.lower(): name for name in X_NAMES.split()} | {
     "control": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "option": "Alt_L", "super": "Super_L",
     "meta": "Super_L", "win": "Super_L", "cmd": "Super_L", "command": "Super_L", "dash": "minus", "equals": "equal",
     "star": "asterisk", "dot": "period"}
+FRAME = 1 / 60  # seconds, of the 60 Hz screen
 GAP = 0.01  # apps such as Blender take a release and a press in the same moment for one held key
 BEFORE = "/dev/shm/before-input"  # the screen just before the last step of input
 # Seconds. Inputs that follow each other faster are one step, such as a click with a key held down. A choice: those of
 # one line of a script came 0.01 apart, and most apps show an answer after 0.05.
 STEP = 0.1
+# Seconds for a click to reach the app. Openbox passes one on in milliseconds, so one that takes this long hangs.
+ARRIVE_SECONDS = 10.0
+TURN = "/dev/shm/turn"  # locked by the call that sends input
+HELD = 256  # where the second half of the board starts
 
 Point = tuple[float, float]
 
@@ -31,6 +41,10 @@ xtst: ctypes.CDLL
 xss: ctypes.CDLL
 display: ctypes.c_void_p
 root: ctypes.c_ulong
+turn: int
+# One byte for each code of a key or a mouse button, twice. First whether it was down when this call got its turn, and
+# then whether this call holds it down between its inputs. No code is 0, and that byte tells whether it is its turn.
+board: mmap.mmap
 
 
 class Image(ctypes.Structure):  # the start of an XImage
@@ -114,23 +128,79 @@ def pointer() -> tuple[int, int]:
     return query_pointer()[:2]
 
 
-def down() -> tuple[set[int], set[int]]:
-    """The keys and the mouse buttons that are down."""
+def down() -> set[int]:
+    """The keys and the mouse buttons that are down. The codes of the two do not overlap."""
     keys, state = ctypes.create_string_buffer(32), query_pointer()[2]
     x11.XQueryKeymap(display, keys)
-    return ({key for key in KEYS if keys.raw[key // 8] >> key % 8 & 1},
-            {button for button in BUTTONS if state >> 7 + button & 1})
-
-
-def release(before: tuple[set[int], set[int]]) -> None:
-    """Lets go of all keys and buttons that were not down before."""
-    keys, buttons = (now - then for now, then in zip(down(), before))
-    send(sorted(keys), 0)
-    for number in buttons:
-        button(number, 0)
+    return ({key for key in KEYS if keys.raw[key // 8] >> key % 8 & 1}
+            | {button for button in BUTTONS if state >> 7 + button & 1})
 
 
 # ------------------------------------------------------------------ input
+
+
+def line_up() -> None:
+    """Comes once in a call, before it splits into two processes. They share their turn and the board, so that one can
+    clean up after the other was killed in the middle of an input."""
+    global turn, board
+    turn, board = os.open(TURN, os.O_CREAT | os.O_RDWR), mmap.mmap(-1, 2 * HELD)
+
+
+@contextlib.contextmanager
+def alone() -> Iterator[None]:
+    """Comes around every whole input. That of other calls waits until it is over, so a click cannot send the rest of a
+    text to another field, and a ctrl cannot turn it into shortcuts."""
+    if board[0]:  # this is a part of a larger input, such as the click of fill_field
+        yield
+        return
+    try:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        before = down()  # only now, because until then it can be what another input has down for a moment
+        board[1:HELD] = bytes(code in before for code in range(1, HELD))
+        board[0] = 1
+        yield
+    except BaseException:  # also when the time of a script is over
+        clean_up()
+        raise
+    finally:
+        board[0] = 0
+        fcntl.flock(turn, fcntl.LOCK_UN)
+
+
+def hold(codes: list[int]) -> None:
+    """Presses keys that stay down when this input is over."""
+    for code in codes:
+        board[HELD + code] |= not board[code]  # what was down already belongs to another call
+    send(codes, 1)
+
+
+def let_go(codes: Iterable[int]) -> None:
+    """Releases these keys and mouse buttons, which then no longer belong to this call."""
+    for code in codes:
+        if code in BUTTONS:
+            button(code, 0)
+        else:
+            send([code], 0)
+        board[HELD + code] = 0
+
+
+def clean_up() -> None:
+    """Releases all that this call still has down: what it holds, and what an input that did not come to its end has
+    pressed. It takes no turn, so that a call which is over waits for no other."""
+    pressed = {code for code in down() if not board[code]} if board[0] else set[int]()
+    let_go(pressed.union(code for code in range(1, HELD) if board[HELD + code]))
+
+
+def arrived(number: int) -> None:
+    """Comes after every click or wheel turn with this mouse button. Openbox gets it before the app does, to give the
+    window the keyboard. While it is busy, X shows the button as pressed, and sends keys to the window that had the
+    keyboard before."""
+    deadline = time.monotonic() + ARRIVE_SECONDS
+    while query_pointer()[2] >> 7 + number & 1:
+        if time.monotonic() > deadline:
+            raise Problem(f"The mouse button was sent, but did not reach the app within {ARRIVE_SECONDS:g} seconds. "
+                          "Look at the screen before you type.")
+        time.sleep(0.001)
 
 
 def keysym_of(name: str) -> int:
@@ -195,6 +265,12 @@ def button(number: int, down: int) -> None:
 
 def drag(points: list[Point], seconds: float) -> None:
     """Drags with the left button through the points, in one stroke."""
+    # The last pixels on the way take a frame each. Chromium drops something on a page only after three moves over the
+    # target, and one that is small or reached fast would get fewer.
+    (from_x, from_y), (x, y) = points[-2:]
+    far = max(abs(x - from_x), abs(y - from_y)) or 1
+    near, nearer = ((x - (x - from_x) * n / far, y - (y - from_y) * n / far) for n in (min(2, far), min(1, far)))
+    points = [*points[:-1], near]
     lengths = [math.dist(a, b) for a, b in zip(points, points[1:])]
     whole = sum(lengths) or 1
     motion(*points[0])
@@ -202,13 +278,17 @@ def drag(points: list[Point], seconds: float) -> None:
     try:
         start, gone_by = time.monotonic() + GAP, 0.0
         for a, b, length in zip(points, points[1:], lengths):
-            # One step for each frame of the 60 Hz screen, and always one on the point itself.
-            steps = max(1, math.ceil(length / whole * seconds * 60))
+            # One step for each frame, and always one on the point itself.
+            steps = max(1, math.ceil(length / whole * seconds / FRAME))
             for step in range(1, steps + 1):
                 share = (gone_by + length * step / steps) / whole
                 time.sleep(max(0, start + share * seconds - time.monotonic()))
                 motion(a[0] + (b[0] - a[0]) * step / steps, a[1] + (b[1] - a[1]) * step / steps)
             gone_by += length
-        time.sleep(GAP)
+        for point in (nearer, (x, y)):
+            time.sleep(FRAME)
+            motion(*point)
+        time.sleep(FRAME)
     finally:
         button(1, 0)
+    arrived(1)

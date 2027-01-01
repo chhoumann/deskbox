@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import driver
+import x11
 from answer import Problem
 
 LAUNCH_SECONDS = 60  # generous: an AppImage unpacks itself before it starts
@@ -97,6 +98,7 @@ def run(command: list[str]) -> str:
     return said
 
 
+@x11.alone()
 def focus(window: int) -> str:
     for candidate in driver.windows():
         if candidate["window_id"] == window:
