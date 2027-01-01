@@ -2122,12 +2122,16 @@ class Lifetime(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
 
     def test_who_keeps_a_desktop_alive(self):
-        abandoned, recorded, watched, executing = (leased(IMAGE, 8) for _ in range(4))
-        for desktop in (watched, executing):
-            self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{desktop}"], capture_output=True)
+        # Each is in use as soon as it has started, because starting the others can take longer than its lease.
+        abandoned = leased(IMAGE, 8)
+        recorded = leased(IMAGE, 8)
         run("record", recorded)
+        watched = leased(IMAGE, 8)
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{watched}"], capture_output=True)
         run("view", watched)
         docker("exec", "-d", f"deskbox-{watched}", "sh", "-c", "sleep 60 | socat - TCP:127.0.0.1:5900")
+        executing = leased(IMAGE, 8)
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{executing}"], capture_output=True)
         worker = threading.Thread(target=run, args=("exec", executing, "sleep", "18"))
         worker.start()
         time.sleep(16)
