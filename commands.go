@@ -109,7 +109,8 @@ shows only briefly. Check what the message announces instead, such as the saved 
 		{name: "keys", kind: texts, required: true,
 			about: "Keys or combinations, pressed in order, e.g. ctrl+a Delete Return"},
 		{name: "hold_ms", kind: number,
-			about: "Keep each one down this long, for games and press-and-hold. At most 10000"},
+			about: "Keep each one down this long, for games and press-and-hold. At most 10000. Other input " +
+				"waits until then: to click meanwhile, use key_down in a script"},
 	}, nil},
 
 	{"scroll", "Turn the mouse wheel at a point.", []parameter{

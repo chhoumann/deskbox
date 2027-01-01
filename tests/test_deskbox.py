@@ -74,6 +74,14 @@ def changed(old: bytes, new: bytes) -> list[tuple[int, int, int, int]]:
     return pictures.around(pictures.tiles(old, new))
 
 
+def until(met, what: str, seconds: float = 10) -> None:
+    """Waits until the condition is met, and fails with this text if it never is."""
+    deadline = time.monotonic() + seconds
+    while not met():
+        assert time.monotonic() < deadline, f"Within {seconds} seconds it was not so that {what}"
+        time.sleep(0.01)
+
+
 def exists(desktop: str) -> bool:
     return bool(docker("ps", "-aq", "--filter", f"name=deskbox-{desktop}").strip())
 
@@ -610,6 +618,7 @@ class Pure(unittest.TestCase):
 
         with (mock.patch.multiple(x11, remember=mock.DEFAULT, motion=mock.DEFAULT, button=mock.DEFAULT,
                                   arrived=mock.DEFAULT),
+              mock.patch.object(x11, "down", return_value=set()),
               mock.patch.object(x11, "keysym_of", return_value=0), mock.patch.object(driver, "windows", lambda: []),
               mock.patch.object(controls, "look", return_value=([], None, found, "")),
               mock.patch.object(script, "HELPERS", self.helpers)):
@@ -792,6 +801,35 @@ open('notes').read()""")
         script_hands.blobs("#ff0000", (-5, 790, 20, 20))
         self.assertEqual(asked, [(0, 790, 15, 10)], "only the part on the screen")
         self.assertEqual(script_hands.blobs("#ff0000", (1300, 5, 20, 20)), [])
+
+
+    def test_a_click_that_does_not_arrive_is_an_error(self):
+        with mock.patch.object(x11, "query_pointer", return_value=(5, 5, 1 << 8)), \
+                mock.patch.object(x11, "ARRIVE_SECONDS", 0.05):  # the left button stays down
+            x11.arrived(3)
+            with self.assertRaisesRegex(answer.Problem, "did not reach the app within 0.05 seconds"):
+                x11.arrived(1)
+
+    def test_a_drag_never_leaves_its_way(self):
+        for end in ((301, 300), (299, 300), (300, 302), (303, 301), (300, 300)):
+            for seconds in (0, 0.05):
+                with self.subTest(end, seconds=seconds), mock.patch.object(x11, "motion") as motion, \
+                        mock.patch.multiple(x11, button=mock.DEFAULT, arrived=mock.DEFAULT):
+                    x11.drag([(300, 300), end], seconds)
+                    places = [tuple(map(round, call.args)) for call in motion.call_args_list]
+                    self.assertEqual((places[0], places[-1]), ((300, 300), end))
+                    for axis in (0, 1):
+                        on_axis = [place[axis] for place in places]
+                        self.assertEqual(on_axis, sorted(on_axis, reverse=end[axis] < 300))
+
+    def test_only_a_letter_without_a_key_makes_a_text_wait(self):
+        for text, waits in (("a\r\nb\rc", False), ("é", True)):
+            with self.subTest(text), mock.patch.object(hands, "time") as clock, mock.patch.object(act, "write"), \
+                    mock.patch.multiple(x11, remember=mock.DEFAULT, down=mock.DEFAULT), \
+                    mock.patch.object(x11, "has_key", lambda character: character in "abc\n"):
+                x11.down.return_value = set()
+                hands.Hands().type(text)
+                self.assertEqual(any(call.args[0] for call in clock.sleep.call_args_list), waits)
 
 
 class Script(unittest.TestCase):
@@ -1216,7 +1254,7 @@ class Fields(unittest.TestCase):
         self.assertIn('value="Åse på 日本 ✓"', run("see", self.desktop))
         self.assertEqual(self.fill(name, ""), "True")
         self.assertNotIn("Åse", run("see", self.desktop))
-        self.assertEqual(self.fill(notes, "first\r\n\nthird"), "True")
+        self.assertEqual(self.fill(notes, "first\r\n\rthird"), "True")
         self.assertRegex(run("see", self.desktop), 'value="first  ?third"')
         self.assertEqual(self.fill(secret, "s3cret-ø"), "True")
         self.assertEqual(self.fill(secret, "passé-ø"), "True")
@@ -1246,7 +1284,8 @@ class Fields(unittest.TestCase):
         self.refuses(label, "lost", r"\. After a click .* but the text")
         self.refuses(name, "a\tb", ", because a tab moves the keyboard to the next field")
         self.refuses(notes, "a\tb", ", because a tab moves the keyboard to the next field")
-        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+        for line_break in "\n\r":
+            self.refuses(name, f"a{line_break}b", ", because the field at .* is not known to take several lines")
 
     def test_a_field_in_a_covered_window_is_not_filled(self):
         name, *_ = self.fields("python3", f"{FIXTURES}/gtk_app.py", "form", "covered")
@@ -1257,7 +1296,8 @@ class Fields(unittest.TestCase):
     def test_gtk_4(self):
         name, secret, notes = self.fields("python3", f"{FIXTURES}/gtk4_app.py")
         self.fills(name, secret, notes)
-        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+        for line_break in "\n\r":
+            self.refuses(name, f"a{line_break}b", ", because the field at .* is not known to take several lines")
 
     def test_a_field_in_a_gtk_4_dialog(self):
         self.fields("python3", f"{FIXTURES}/gtk4_app.py", "dialog", wait="in the dialog")
@@ -1289,7 +1329,8 @@ class Fields(unittest.TestCase):
         self.assertIn("holds 3 characters instead of 0", self.fill(stubborn, "xyz", ok=False), "it holds the old one")
         self.refuses(fixed, "x", r"\. After a click ")
         self.refuses(notes, "item\tqty", ", because a tab moves the keyboard to the next field")
-        self.refuses(name, "a\nb", ", because the field at .* is not known to take several lines")
+        for line_break in "\n\r":
+            self.refuses(name, f"a{line_break}b", ", because the field at .* is not known to take several lines")
         blocks = stubborn[0], str(int(stubborn[1]) + 60)
         self.assertRegex(self.fill(blocks, "new"), "^False\nNote: The app does not say")
         self.assertIn("new", run("see", self.desktop))
@@ -1383,38 +1424,6 @@ class Input(unittest.TestCase):
         run("type", self.desktop, "éяüøñçßåæöłžčřďťňşğ漢字かな✓→")
         self.assertLess(used() - before, 0.3, "seconds of a CPU. It was 0.9 when each of them bound the hotkeys again")
 
-    def test_the_inputs_of_two_calls_follow_each_other(self):
-        above, below = self.two_windows()
-        text = "abcdefghij" * 20
-        typing = subprocess.Popen([str(CLI), "type", self.desktop, text], stdout=subprocess.DEVNULL)
-        while not self.keys(above):
-            pass
-        given_up = subprocess.Popen([str(CLI), "key", self.desktop, "z"])
-        others = [subprocess.Popen([str(CLI), *command], stdout=subprocess.DEVNULL) for command in
-                  (("click", self.desktop, "300", "600"), ("key", self.desktop, "ctrl+b"))]
-        time.sleep(0.5)
-        self.assertIsNone(typing.poll(), "the text was over before the other calls came")
-        given_up.kill()
-        given_up.wait()
-        self.assertEqual([call.wait() for call in (typing, *others)], [0, 0, 0])
-        time.sleep(0.3)
-        pressed = self.keys(above)
-        self.assertEqual("".join(pressed[:len(text)]), text)
-        self.assertCountEqual(pressed[len(text):] + self.keys(below), ["Control_L", "b"])
-        self.assertEqual(len(self.events(below, "ButtonPress")), 1)
-
-    def test_a_script_that_ends_leaves_the_drag_of_another_call_alone(self):
-        log = run("launch", self.desktop, "xev", "-geometry", "900x600+100+100").split("App output: ")[1].split()[0]
-        drag = subprocess.Popen([str(CLI), "drag", self.desktop, *"200 200 900 200 900 600 200 600".split()],
-                                stdout=subprocess.DEVNULL)
-        while not self.events(log, "ButtonPress"):
-            pass
-        run("script", self.desktop, "print(pixel((5, 5)))")
-        self.assertEqual(drag.wait(), 0)
-        time.sleep(0.3)
-        released = [e.split("root:(")[1].split(")")[0] for e in self.events(log, "ButtonRelease")]
-        self.assertEqual(released, ["200,600"])
-
     def test_the_wheel_turns_as_many_steps_as_the_reply_says(self):
         log = run("launch", self.desktop, "xev", "-geometry", "600x400+100+100").split("App output: ")[1].split()[0]
         self.assertIn("Sent 120 wheel steps", run("scroll", self.desktop, "300", "300", "--amount", "120"))
@@ -1489,6 +1498,183 @@ class Input(unittest.TestCase):
         text = run("exec", self.desktop, "python3", "-c", "import sys; sys.path.append('/usr/local/lib/deskbox'); "
                    "import apps; apps.LAUNCH_SECONDS = 4; print(apps.launch(['setsid', '-w', 'xev']))")
         self.assertRegex(text, r"still running and opened no window of its own[^\0]*New windows:\n\d+ 'Event Tester'")
+
+
+class Turns(unittest.TestCase):
+    """Calls for one desktop that overlap. W and CTRL are key codes, which are the same on every keyboard of X here."""
+
+    W, CTRL, LEFT, RIGHT = 25, 37, 1, 3
+
+    def setUp(self):
+        self.desktop = run("up", "--mount", str(FIXTURES))
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", f"deskbox-{self.desktop}"], capture_output=True)
+
+    def window(self, place: str = "900x600+100+100") -> str:
+        """Opens one that writes down its events, and returns its log."""
+        return run("launch", self.desktop, "xev", "-geometry", place).split("App output: ")[1].split()[0]
+
+    def events(self, log: str, kind: str) -> list[str]:
+        return [e for e in run("exec", self.desktop, "cat", log).split("\n\n") if e.startswith(kind)]
+
+    def typed(self, log: str) -> str:
+        return "".join(re.findall(r"^KeyPress .*?keysym \w+, (\w)\)", "\n\n".join(self.events(log, "KeyPress")),
+                                  re.S | re.M))
+
+    def start(self, command: str, *args: str) -> subprocess.Popen:
+        """Starts a call that ends with the test."""
+        call = subprocess.Popen([str(CLI), command, self.desktop, *args], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(call.stdout.close)
+        self.addCleanup(call.wait)
+        self.addCleanup(call.kill)
+        return call
+
+    def inside(self, code: str) -> str:
+        return run("exec", self.desktop, "python3", "-c", "import sys; sys.path.append('/usr/local/lib/deskbox'); "
+                   f"import x11; x11.connect(); {code}")
+
+    def down(self) -> list[int]:
+        """The codes of the keys and mouse buttons that are down."""
+        return [int(code) for code in re.findall(r"\d+", self.inside("print(x11.down())"))]
+
+    def holds_w(self) -> subprocess.Popen:
+        """A call that holds down w for some seconds."""
+        call = self.start("key", "w", "--hold-ms", "5000")
+        until(lambda: self.W in self.down(), "w was down")
+        return call
+
+    def test_the_inputs_of_two_calls_follow_each_other(self):
+        above, below = self.window("600x300+20+20"), self.window("600x300+20+400")
+        run("click", self.desktop, "300", "200")
+        text = "abcdefghij" * 30
+        typing = self.start("type", text)
+        until(lambda: self.typed(above), "the text began")
+        given_up, *others = (self.start(*call) for call in (("key", "z"), ("click", "300", "600"), ("key", "ctrl+b")))
+        time.sleep(0.5)
+        given_up.kill()
+        self.assertIsNone(typing.poll(), "the text was over before the other calls came")
+        self.assertEqual([call.wait() for call in (typing, *others)], [0, 0, 0])
+        time.sleep(0.3)
+        self.assertEqual(self.typed(above)[:len(text)], text)
+        self.assertEqual(self.typed(above)[len(text):] + self.typed(below), "b")
+        self.assertEqual(len(self.events(below, "ButtonPress")), 1)
+
+    def test_a_field_is_filled_as_a_whole(self):
+        run("launch", self.desktop, "python3", f"{FIXTURES}/gtk_app.py", "form")
+        name, _, notes = re.findall(r"^ *(?:password text|text) .*@ (\d+) (\d+)$", run("see", self.desktop), re.M)
+        text = "abcdefghij" * 30
+        filling = self.start("script", f"print(fill_field(({', '.join(name)}), {text!r}))")
+        until(lambda: 'value="abc' in run("see", self.desktop), "the text began")
+        run("click", self.desktop, *notes)
+        self.assertEqual(filling.communicate()[0], "True\n")
+        seen = run("see", self.desktop)
+        self.assertIn(f'value="{text}"', seen)
+        self.assertIn('value="old lines"', seen)
+
+    def test_a_call_that_is_over_does_not_wait_for_the_next(self):
+        log = self.window()
+        typing = self.start("type", "abcdefghij" * 20)
+        until(lambda: self.typed(log), "the text began")
+        self.start("key", "w", "--hold-ms", "5000")
+        time.sleep(0.5)
+        self.assertIsNone(typing.poll(), "the text was over before the other call came")
+        self.assertEqual(typing.wait(), 0)
+        self.assertIn(self.W, self.down(), "it ended only after the other call")
+
+    def test_a_call_that_is_over_leaves_alone_what_the_next_holds(self):
+        log = self.window()
+        typing = self.start("type", "abcdefghij" * 20)
+        until(lambda: self.typed(log), "the text began")
+        clicks = self.start("script", "key_down('ctrl')\nsleep(0.5)\nclick((300, 300))")
+        time.sleep(0.5)
+        self.assertIsNone(typing.poll(), "the text was over before the other call came")
+        self.assertEqual((typing.wait(), clicks.wait()), (0, 0))
+        time.sleep(0.3)
+        click, = self.events(log, "ButtonPress")
+        self.assertIn("state 0x4,", click, "ctrl was released before the click")
+        self.assertNotIn(self.CTRL, self.down())
+
+    def test_a_script_without_input_waits_for_nobody(self):
+        self.window()
+        self.holds_w()
+        said = run("script", self.desktop, "--seconds", "2", "print('RESULT', pixel((5, 5)))")
+        self.assertEqual(said, "RESULT #000000")
+        self.assertIn(self.W, self.down(), "it ended only after the other call")
+
+    def test_a_script_without_input_leaves_the_key_of_another_down(self):
+        self.window()
+        watches = self.start("script", "sleep(3)")
+        time.sleep(0.5)
+        holds = self.start("script", "key_down('w')\nsleep(30)")
+        until(lambda: self.W in self.down(), "w was down")
+        self.assertIsNone(watches.poll(), "the first script was over before the second pressed the key")
+        self.assertEqual(watches.wait(), 0)
+        self.assertIn(self.W, self.down())
+        holds.kill()
+        until(lambda: self.W not in self.down(), "the stopped script released its key")
+
+    def test_a_script_without_input_leaves_the_drag_of_another_call_alone(self):
+        log = self.window()
+        drag = self.start("drag", *"200 200 900 200 900 600 200 600".split())
+        until(lambda: self.LEFT in self.down(), "the button was down")
+        run("script", self.desktop, "print(pixel((5, 5)))")
+        self.assertIsNone(drag.poll(), "the drag was over before the script")
+        self.assertEqual(drag.wait(), 0)
+        time.sleep(0.3)
+        released = [e.split("root:(")[1].split(")")[0] for e in self.events(log, "ButtonRelease")]
+        self.assertEqual(released, ["200,600"])
+
+    def test_a_stopped_call_releases_a_button_that_was_down_when_it_began(self):
+        log = self.window()
+        first = self.start("drag", *"200 200 900 200 900 600".split())
+        until(lambda: self.LEFT in self.down(), "the button was down")
+        second = self.start("script", "sleep(4)\ndrag([(200, 200), (900, 600)], 30)")
+        time.sleep(0.5)
+        self.assertIsNone(first.poll(), "the first drag was over before the second call came")
+        self.assertEqual(first.wait(), 0)
+        self.assertEqual(self.down(), [], "the second drag began before the first call was over")
+        until(lambda: self.LEFT in self.down(), "the button was down again")
+        second.kill()
+        until(lambda: self.down() == [], "the button was released", 3)
+        self.assertEqual(len(self.events(log, "ButtonPress")), 2)
+
+    def test_a_stopped_call_releases_all_that_it_pressed_and_nothing_else(self):
+        self.window()
+        self.start("script", "key_down('w')\nsleep(60)")
+        until(lambda: self.W in self.down(), "w was down")
+        drag = self.start("script", "key_down('ctrl')\ndrag([(200, 200), (900, 600)], 30)")
+        until(lambda: self.LEFT in self.down(), "the button was down")
+        self.assertCountEqual(self.down(), [self.W, self.CTRL, self.LEFT])
+        drag.kill()
+        until(lambda: self.down() == [self.W], "only w was still down", 3)
+
+    def test_a_call_that_is_cancelled_while_it_waits_ends_at_once(self):
+        log = self.window()
+        self.holds_w()
+        click = subprocess.Popen(["docker", "exec", "-i", f"deskbox-{self.desktop}", "inside", VERSION],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        click.stdin.write(b'{"tool": "click", "arguments": {"at": [300, 300]}}\n')
+        click.stdin.flush()
+        time.sleep(0.5)
+        self.assertIsNone(click.poll(), "it did not wait for its turn")
+        click.stdin.close()
+        until(lambda: click.poll() is not None, "the cancelled call ended", 2)
+        self.assertEqual(click.returncode, 1)
+        self.assertIn(self.W, self.down())
+        self.assertEqual(self.events(log, "ButtonPress"), [])
+
+    def test_a_button_that_was_down_already_holds_up_no_other(self):
+        log = self.window()
+        self.inside(f"x11.motion(300, 300); x11.button({self.RIGHT}, 1)")
+        for call in (("click", "300", "300"), ("scroll", "300", "300"), ("drag", "300", "300", "400", "400"),
+                     ("script", "click((300, 300)); scroll((300, 300), 1); drag([(300, 300), (400, 400)])")):
+            with self.subTest(call):
+                started = time.monotonic()
+                run(call[0], self.desktop, *call[1:])
+                self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.down(), [self.RIGHT])
+        time.sleep(0.3)
+        pressed = [e.split("button ")[1].split(",")[0] for e in self.events(log, "ButtonPress")]
+        self.assertEqual(pressed, ["3", "1", "5", "5", "5", "1", "1", "5", "1"])
 
 
 class Stop(unittest.TestCase):

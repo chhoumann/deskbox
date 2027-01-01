@@ -23,7 +23,7 @@ def click(at: tuple[int, int], button: str = "left", count: int = 1, hold: list[
     if not 1 <= count <= CLICKS:
         raise Problem(f"count must be between 1 and {CLICKS}. Nothing was sent.")
     send("click", x=x, y=y, button=button, count=count, modifier=hold)
-    x11.arrived()
+    x11.arrived(x11.BUTTON_NAMES[button])
     return f"Sent {button} click x{count} at {x},{y}"
 
 
@@ -55,13 +55,19 @@ def scroll(at: tuple[int, int], direction: str = "down", amount: int = 3) -> str
         raise Problem("amount must be at least 1. Nothing was sent.")
     for sent in range(0, amount, WHEEL_STEPS):
         send("scroll", x=x, y=y, direction=direction, amount=min(WHEEL_STEPS, amount - sent))
-    x11.arrived()
+    if direction in ("up", "down"):  # X does not show the buttons of the other two
+        x11.arrived(4 if direction == "up" else 5)
     return f"Sent {amount} wheel steps {direction} at {x},{y}"
+
+
+def one_return(text: str) -> str:
+    """The text with each of its line breaks as the one character that presses Return once."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 @x11.alone()
 def write(text: str) -> str:
-    text = text.replace("\r\n", "\n")  # one line break, and not Return twice
+    text = one_return(text)
     try:
         # Without a delay the driver sends keys in batches, and Blender then takes "oo" for one held key.
         send("type_text", text=text, literal=True, delay_ms=10)

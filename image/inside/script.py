@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pictures
+import x11
 from answer import LONGEST, Answer, Problem
 from hands import LINE, TYPES, Hands, shorten
 
@@ -230,7 +231,7 @@ def run(code: str, seconds: int) -> str:
                    f"{len(hands._sent)} inputs were sent, the last ones: {sent}")
     finally:
         signal.alarm(0)
-        hands._release()
+        x11.clean_up()
     hands._notes += not_kept
     if hands._unread:
         hands._notes.append("The app does not say what these fields hold, so check them in the screenshot: "

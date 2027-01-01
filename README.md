@@ -121,7 +121,7 @@ It takes about a second even if the app reacts at once, so it replaces guessed p
 
 ### Control the app
 
-- **Hold a key** with `deskbox key "$id" w --hold-ms 1500`, for games and press-and-hold controls.
+- **Hold a key** with `deskbox key "$id" w --hold-ms 1500`, for games and press-and-hold controls. Other input waits until the key is up. To click while it is down, use `key_down` in a script.
 - **Draw a curve** by giving `drag` more points: `deskbox drag "$id" 100 300 140 260 200 250 260 290` is one stroke through all four.
 - **Fast or repetitive work:** `deskbox script "$id" "$(cat play.py)"` runs a small Python script in the desktop, for games, moving targets and long forms. It has only the functions that `deskbox script --help` lists, and no files, processes or network. It ends when you stop the command.
 - **Helpers:** a function that a script defines can be used by all later scripts in the same desktop, together with the constants it uses, such as `FOLDER = "/tmp/out"`: what the script sets once, outside functions, to a plain value. Each function keeps its own. It stays even if its script fails or is stopped. Defining it again replaces it. Other variables do not stay. A function with a decorator, computed default values or the name of a built-in one does not either, and a note in the output says so.

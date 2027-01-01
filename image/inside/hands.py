@@ -69,13 +69,6 @@ class Hands:
         x11.remember()
         self._sent.append(f"line {self._line()}: {text}")
 
-    @x11.alone()
-    def _release(self) -> None:
-        for number in (1, 2, 3):
-            x11.button(number, 0)
-        for codes in self._held.values():
-            x11.send(codes, 0)
-
     def now(self) -> float:
         return time.monotonic()
 
@@ -165,7 +158,7 @@ class Hands:
     @x11.alone()
     def click(self, at: Place, button: str = "left", count: int = 1) -> None:
         x, y = spot(at)
-        number = {"left": 1, "middle": 2, "right": 3}[button]
+        number = x11.BUTTON_NAMES[button]
         self._log(f"click {round(x)},{round(y)}")
         x11.motion(x, y)
         for _ in range(count):
@@ -173,7 +166,7 @@ class Hands:
             time.sleep(x11.GAP)
             x11.button(number, 0)
             time.sleep(x11.GAP)
-        x11.arrived()
+        x11.arrived(number)
 
     @x11.alone()
     def move(self, at: Place) -> None:
@@ -186,11 +179,12 @@ class Hands:
         x, y = spot(at)
         self._log(f"scroll {round(x)},{round(y)} by {steps}")
         x11.motion(x, y)
+        number = 5 if steps > 0 else 4
         for _ in range(abs(steps)):
-            x11.button(5 if steps > 0 else 4, 1)
-            x11.button(5 if steps > 0 else 4, 0)
+            x11.button(number, 1)
+            x11.button(number, 0)
             time.sleep(x11.GAP)
-        x11.arrived()
+        x11.arrived(number)
 
     @x11.alone()
     def drag(self, points: list[Place], seconds: float = 0.5) -> None:
@@ -209,12 +203,12 @@ class Hands:
     def key_down(self, key: str) -> None:
         self._log(f"key_down {key}")
         self._held[key] = x11.combination_codes(key)
-        x11.send(self._held[key], 1)
+        x11.hold(self._held[key])
 
     @x11.alone()
     def key_up(self, key: str) -> None:
         self._log(f"key_up {key}")
-        x11.send(self._held.pop(key, []) or x11.combination_codes(key), 0)
+        x11.let_go(self._held.pop(key, []) or x11.combination_codes(key))
 
     @x11.alone()
     def type(self, text: str) -> None:
@@ -222,7 +216,7 @@ class Hands:
             raise Problem(f"{TYPES}. This value is of the kind {type(text).__name__}, so nothing was typed. To see "
                           "what a value is, print it. To type a number, use type(str(number))")
         self._log(f"type {text[:40]!r}")
-        self._enter(text)
+        self._enter(act.one_return(text))
 
     def _enter(self, text: str) -> None:
         # Cua Driver changes the keyboard for letters without a key, and back afterwards. While Chromium reads a changed
@@ -245,7 +239,7 @@ class Hands:
         if "\t" in text:
             raise Problem("Nothing was typed, because a tab moves the keyboard to the next field. Fill each field by "
                           "itself. In a text area where a tab is a character, use click, key and type")
-        text = text.replace("\r\n", "\n")  # as act.write types it
+        text = act.one_return(text)
         x, y = spot(at)
         self.click(at)
         deadline = time.monotonic() + ANSWER_SECONDS

@@ -67,7 +67,7 @@ def main() -> None:
     tool, arguments, client = request["tool"], request["arguments"], request.get("client", "")
     module, _, function = TOOLS.get(tool, "").partition(".")
     shows = module in ("see", "script")  # pictures
-    acts = module in ("act", "script")  # the others leave alone what a person or another call holds down meanwhile
+    acts = module in ("act", "script") or tool == "focus"
     if shows:
         arguments["client"] = client
     if request.get("lost"):
@@ -89,7 +89,6 @@ def main() -> None:
     x11.line_up()
     if acts or shows:  # not for exec, which can then still tell why the screen crashed
         x11.connect()
-    before = x11.down() if acts else (set[int](), set[int]())
     answered, cancelled = False, False
     worker = os.fork()
     if not worker:
@@ -109,8 +108,8 @@ def main() -> None:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(process, signal.SIGKILL)  # the service of Cua Driver stops when the one who asked is gone
         if acts:
-            with x11.alone():
-                x11.release(before)
+            if not answered:
+                x11.clean_up()
             with contextlib.suppress(FileNotFoundError):  # a screen that it was still writing
                 os.unlink(f"{x11.BEFORE}-{worker}")
     if cancelled:
